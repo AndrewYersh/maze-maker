@@ -16,7 +16,14 @@ from maze_maker.routes import count_straights, loop_count
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    # Настоящие окна сообщений остановили бы проверку и помешали бы тому, кто сидит за
+    # компьютером. Тест, который их ждёт, подменяет их сам, остальные должны упасть.
+    unexpected = []
+    for name in ("showwarning", "showerror", "askyesno", "askyesnocancel"):
+        monkeypatch.setattr(
+            app_module.messagebox, name, lambda *args, **kwargs: unexpected.append(args)
+        )
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -33,6 +40,7 @@ def app():
     root.update()
     yield app
     root.destroy()
+    assert not unexpected
 
 
 def press(app, x, y, event="<Button-1>"):
@@ -158,6 +166,7 @@ def test_open_ended_length_range(app):
     app.generate()
     wait(app)
     assert 50 <= len(app.maze.solve()) - 1 <= 60
+    app.route_vars["straights"].set("0")  # на таком коротком пути им почти нет места
     set_lengths(app, "", "12")
     app.generate()
     wait(app)
