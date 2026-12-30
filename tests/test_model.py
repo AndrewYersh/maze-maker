@@ -1,0 +1,64 @@
+import pytest
+
+from maze_maker.history import History
+from maze_maker.model import Maze
+
+
+def test_new_maze_is_closed_and_has_no_path():
+    assert Maze(3, 3).solve() is None
+
+
+def test_solve_finds_shortest_path():
+    maze = Maze(3, 3, walls=False)
+    path = maze.solve()
+    assert path[0] == (0, 0) and path[-1] == (2, 2)
+    assert len(path) == 5
+
+
+def test_walls_are_symmetric_and_block_passage():
+    maze = Maze(2, 2, walls=False)
+    maze.set_wall((1, 0), (0, 0), True)
+    assert maze.has_wall((0, 0), (1, 0))
+    assert maze.open_neighbours((0, 0)) == [(0, 1)]
+
+
+@pytest.mark.parametrize("pair", [((0, 0), (-1, 0)), ((0, 0), (1, 1)), ((0, 0), (0, 0))])
+def test_only_inner_walls_between_neighbours_can_change(pair):
+    with pytest.raises(ValueError):
+        Maze(2, 2).set_wall(*pair, False)
+
+
+@pytest.mark.parametrize("size", [(1, 5), (5, 101)])
+def test_size_limits(size):
+    with pytest.raises(ValueError):
+        Maze(*size)
+
+
+def test_start_and_finish_swap_instead_of_overlapping():
+    maze = Maze(3, 3)
+    maze.set_start((2, 2))
+    assert (maze.start, maze.finish) == ((2, 2), (0, 0))
+    maze.set_finish((2, 2))
+    assert (maze.start, maze.finish) == ((0, 0), (2, 2))
+
+
+def test_undo_and_redo():
+    history = History(Maze(3, 3))
+    history.checkpoint()
+    history.maze.set_wall((0, 0), (1, 0), False)
+    assert history.modified
+    assert history.undo()
+    assert history.maze.has_wall((0, 0), (1, 0))
+    assert not history.modified
+    assert history.redo()
+    assert not history.maze.has_wall((0, 0), (1, 0))
+    assert not history.redo()
+
+
+def test_new_change_clears_redo():
+    history = History(Maze(3, 3))
+    history.replace(Maze(4, 4))
+    history.undo()
+    history.replace(Maze(5, 5))
+    assert not history.redo()
+    assert history.maze.width == 5
