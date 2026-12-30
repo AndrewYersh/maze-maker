@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from . import __version__
 from .model import MAX_SIZE, MIN_SIZE
 
 # Заголовок раздела и его абзацы; абзацы с "• " выводятся списком.
@@ -166,5 +167,6 @@ class HelpTab(ttk.Frame):
             text.insert("end", heading + "\n", "heading")
             for paragraph in paragraphs:
                 text.insert("end", paragraph + "\n", "item" if paragraph[0] == "•" else "body")
+        text.insert("end", f"\nMaze Maker, версия {__version__}\n", "body")
         text.config(state="disabled")
         self.text = text

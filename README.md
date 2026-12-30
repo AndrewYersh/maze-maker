@@ -15,8 +15,15 @@
 
 ## Запуск
 
-Готовая программа для Windows - `MazeMaker.exe`, Python для неё не нужен. После
-изменения кода её нужно пересобрать, см. раздел «Разработка».
+Готовая программа для Windows - в архиве `MazeMaker.zip`, Python для неё не нужен.
+Распакуйте архив целиком и запустите `MazeMaker\MazeMaker.exe`; папка `_internal`
+должна лежать рядом с ним. После изменения кода архив нужно пересобрать, см. раздел
+«Разработка».
+
+Программа не подписана, поэтому Windows может предупредить о неизвестном издателе, а
+Защитник - ошибочно счесть её угрозой. О ложном срабатывании можно
+[сообщить в Microsoft](https://www.microsoft.com/wdsi/filesubmission). Выключать
+защиту для запуска не нужно.
 
 Для запуска из исходного кода нужен Python 3.10 или новее.
 
@@ -90,11 +97,13 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Сборка `MazeMaker.exe` в папку проекта:
+Сборка папки `dist/MazeMaker` и архива `MazeMaker.zip`:
 
 ```
-pyinstaller --onefile --windowed --name MazeMaker --paths . --distpath . maze_maker/__main__.py
+python build.py
 ```
+
+Номер версии задаётся в `maze_maker/__init__.py`.
 
 | Файл | Назначение |
 | --- | --- |
