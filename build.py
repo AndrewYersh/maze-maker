@@ -1,13 +1,14 @@
-"""Собирает программу для Windows: папку dist/MazeMaker и архив MazeMaker.zip.
+"""Собирает программу для Windows: архив MazeMaker.zip с папкой и один файл MazeMaker.exe.
 
 Запуск: python build.py (нужны пакеты из requirements-dev.txt).
 
-Программа собирается папкой, а не одним файлом: такой .exe не распаковывает себя
-во временную папку при запуске, что антивирусы часто считают подозрительным.
+Один файл удобнее, но при запуске он распаковывает себя во временную папку, и
+антивирусы чаще считают это подозрительным. У программы в папке такого нет.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -57,23 +58,33 @@ def version_info() -> str:
     )
 
 
+def start_build(kind: str, output: Path, info: Path) -> subprocess.Popen:
+    """Запускает PyInstaller; kind - onedir (папка) или onefile (один файл)."""
+    work = WORK / kind
+    work.mkdir(parents=True, exist_ok=True)
+    return subprocess.Popen(
+        [
+            sys.executable,
+            *("-m", "PyInstaller", "--noconfirm", "--log-level", "WARN"),
+            *(f"--{kind}", "--windowed", "--noupx", "--name", NAME),
+            *("--version-file", str(info), "--paths", str(ROOT)),
+            *("--distpath", str(output), "--workpath", str(work), "--specpath", str(work)),
+            str(ROOT / "maze_maker" / "__main__.py"),
+        ],
+        # У каждой сборки свой кэш, чтобы они могли идти одновременно.
+        env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(work / "cache")},
+    )
+
+
 def main() -> None:
     WORK.mkdir(exist_ok=True)
     info = WORK / "version_info.txt"
     info.write_text(version_info(), encoding="utf-8")
-    subprocess.run(
-        [
-            sys.executable,
-            *("-m", "PyInstaller", "--noconfirm", "--log-level", "WARN"),
-            *("--onedir", "--windowed", "--noupx", "--name", NAME),
-            *("--version-file", str(info), "--paths", str(ROOT)),
-            *("--distpath", str(DIST), "--workpath", str(WORK), "--specpath", str(WORK)),
-            str(ROOT / "maze_maker" / "__main__.py"),
-        ],
-        check=True,
-    )
+    builds = [start_build("onedir", DIST, info), start_build("onefile", ROOT, info)]
+    if any([build.wait() for build in builds]):
+        sys.exit("Сборка не удалась. Если MazeMaker.exe открыт, закройте его.")
     archive = shutil.make_archive(str(ROOT / NAME), "zip", DIST, NAME)
-    print(f"Папка: {DIST / NAME}\nАрхив: {archive}")
+    print(f"Папка: {DIST / NAME}\nАрхив: {archive}\nОдин файл: {ROOT / NAME}.exe")
 
 
 if __name__ == "__main__":

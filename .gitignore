@@ -221,6 +221,3 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-
-# Прежняя сборка одним файлом; в репозитории вместо неё MazeMaker.zip
-/MazeMaker.exe
