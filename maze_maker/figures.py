@@ -17,6 +17,7 @@ from .scene import MARGIN
 
 STRAIGHT_COLOR = "#fdba74"
 HAND_COLOR = "#ea580c"
+CAPTION_COLOR = "#52606d"
 ERROR_COLOR = "#e11d48"
 NOTE_COLOR = "#f59e0b"
 
@@ -30,6 +31,48 @@ class Picture:
 def make(name: str, width: int) -> list[Picture]:
     """Картинки одного рисунка; все вместе занимают около width пикселей в ширину."""
     return FIGURES[name](width)
+
+
+def compose(pictures: list[Picture], font: ImageFont.FreeTypeFont | None) -> Image.Image:
+    """Ставит картинки в ряд с подписями под ними. Без шрифта подписи опускаются.
+
+    Весь рисунок - одно изображение: оно прокручивается вместе с текстом плавно, в
+    отличие от встроенных в текст окон.
+    """
+    captions = [_wrap(p.caption, font, p.image.width - 16) if font else [] for p in pictures]
+    line_height = round(font.size * 1.4) if font else 0
+    top = max(p.image.height for p in pictures)
+    height = top + max(map(len, captions)) * line_height
+    result = Image.new("RGB", (sum(p.image.width for p in pictures), height), "white")
+    draw = ImageDraw.Draw(result)
+    left = 0
+    for picture, lines in zip(pictures, captions):
+        result.paste(picture.image, (left, 0))
+        for number, line in enumerate(lines):
+            draw.text((left + 8, top + number * line_height), line, fill=CAPTION_COLOR, font=font)
+        left += picture.image.width
+    return result
+
+
+def caption_font(size: int) -> ImageFont.FreeTypeFont | None:
+    """Системный шрифт с кириллицей: во встроенном шрифте Pillow её нет."""
+    for name in ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return None
+
+
+def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
+    lines = [""]
+    for word in text.split():
+        longer = f"{lines[-1]} {word}".strip()
+        if lines[-1] and font.getlength(longer) > width:
+            lines.append(word)
+        else:
+            lines[-1] = longer
+    return lines
 
 
 # --- рисование -----------------------------------------------------------
