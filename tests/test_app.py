@@ -502,12 +502,36 @@ def test_hover_shows_distance(app):
     assert "не помещаются" in app.cell_info.get()
 
 
+def test_wheel_scrolls_help_evenly(app):
+    """Над картинками страница сдвигается так же, как над текстом, без прыжков."""
+    app.show_help()
+    app.root.update()
+    text = app.help_tab.text
+    text.tk.call(text, "sync")  # высоты всех строк посчитаны
+
+    def position():
+        above = text.count("1.0", "@0,0", "ypixels")
+        above = above[0] if isinstance(above, tuple) else above or 0
+        return above - text.dlineinfo("@0,0")[1]
+
+    steps = set()
+    while text.yview()[1] < 1:
+        x, y = text.winfo_rootx() + 200, text.winfo_rooty() + 300
+        target = app.root.winfo_containing(x, y) or text
+        before = position()
+        target.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+        app.root.update()
+        steps.add(position() - before)
+        assert len(steps) <= 2, steps  # обычный шаг и, может быть, последний неполный
+    assert max(steps) <= 60
+
+
 def test_help_tab(app):
     app.show_help()
     app.root.update()
     assert app.tabs.tab(app.tabs.select(), "text") == "Help"
     text = app.help_tab.text.get("1.0", "end")
-    assert len(app.help_tab.images) == 19
+    assert len(app.help_tab.images) == 8
     app.show_help(ROUTES_SECTION)
     app.root.update()
     top = app.help_tab.text.index("@0,30")

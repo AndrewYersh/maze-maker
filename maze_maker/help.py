@@ -11,7 +11,6 @@ from . import __version__, figures
 from .model import MAX_SIZE, MIN_SIZE
 
 ROUTES_SECTION = "Обходные пути и длинные прямые"
-CAPTION_COLOR = "#52606d"
 
 # Заголовок раздела и его абзацы. Абзацы с "• " выводятся списком, "@имя" - рисунок из
 # figures.py.
@@ -212,28 +211,13 @@ class HelpTab(ttk.Frame):
     def _add_figure(self, name: str) -> None:
         """Вставляет в текст ряд картинок с подписями."""
         ratio = self.winfo_fpixels("1i") / 96
-        row = tk.Frame(self.text, background="white")
-        for column, picture in enumerate(figures.make(name, round(640 * ratio))):
-            image = ImageTk.PhotoImage(picture.image)
-            self.images.append(image)
-            tk.Label(row, image=image, background="white", borderwidth=0).grid(
-                row=0, column=column, sticky="n", padx=(0, 16)
-            )
-            tk.Label(
-                row,
-                text=picture.caption,
-                background="white",
-                foreground=CAPTION_COLOR,
-                font=("Segoe UI", 9),
-                justify="left",
-                wraplength=picture.image.width - 8,
-            ).grid(row=1, column=column, sticky="nw", padx=(4, 16))
-        for widget in (row, *row.winfo_children()):
-            # Над картинками колесо мыши должно прокручивать текст.
-            widget.bind("<MouseWheel>", self._scroll)
-        self.text.window_create("end", window=row)
+        pictures = figures.make(name, round(680 * ratio))
+        font = figures.caption_font(round(12 * ratio))
+        image = ImageTk.PhotoImage(figures.compose(pictures, font))
+        self.images.append(image)
+        self.text.image_create("end", image=image)
         self.text.insert("end", "\n")
         self.text.tag_add("figure", "end-2l", "end-1l")
-
-    def _scroll(self, event: tk.Event) -> None:
-        self.text.yview_scroll(-round(event.delta / 40), "units")
+        if font is None:
+            for picture in pictures:
+                self.text.insert("end", picture.caption + "\n", "item")

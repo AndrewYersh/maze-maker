@@ -1,6 +1,6 @@
 import pytest
 
-from maze_maker.figures import FIGURES, _wall_track, make
+from maze_maker.figures import FIGURES, _wall_track, _wrap, caption_font, compose, make
 from maze_maker.generator import generate_micromouse
 from maze_maker.help import GUIDE
 
@@ -10,6 +10,22 @@ def test_figure_fits_width(name):
     pictures = make(name, 640)
     assert sum(picture.image.width for picture in pictures) <= 640
     assert all(picture.caption for picture in pictures)
+
+
+def test_compose_with_and_without_font():
+    pictures = make("straight", 640)
+    width = sum(picture.image.width for picture in pictures)
+    height = max(picture.image.height for picture in pictures)
+    assert compose(pictures, None).size == (width, height)
+    font = caption_font(14)
+    if font is None:
+        pytest.skip("Нет шрифта с кириллицей")
+    image = compose(pictures, font)
+    assert image.width == width and image.height > height
+    for picture in pictures:
+        lines = _wrap(picture.caption, font, 180)
+        assert " ".join(lines) == picture.caption
+        assert all(font.getlength(line) <= 180 for line in lines)
 
 
 def test_guide_uses_every_figure_once():
