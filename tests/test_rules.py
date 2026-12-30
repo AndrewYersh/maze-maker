@@ -8,7 +8,7 @@ from maze_maker.generator import (
     generate_micromouse,
     micromouse_entrances,
 )
-from maze_maker.rules import check
+from maze_maker.rules import check, default_goal
 
 
 def severe(maze):
@@ -47,6 +47,17 @@ def test_half_size_maze(size, finish, finish_size):
     maze = generate_micromouse(*size, finish, finish_size, rules="half", rng=random.Random(1))
     assert check(maze) == []
     assert not maze.solvable_by_wall_following()
+
+
+@pytest.mark.parametrize("width", range(4, 17))
+def test_small_maze_with_single_goal_cell(width):
+    for height in (4, 5, 8, 16):
+        goal = default_goal("small", width, height)
+        assert goal[1] == (1, 1)
+        maze = generate_micromouse(width, height, *goal, rules="small", rng=random.Random(width))
+        assert check(maze) == []
+        assert len(maze.goal_cells()) == 1
+        assert not maze.solvable_by_wall_following()
 
 
 def test_goal_at_outer_wall_needs_ordinary_maze():

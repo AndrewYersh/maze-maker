@@ -25,7 +25,7 @@ from .generator import (
 from .help import HelpTab
 from .history import History
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
-from .rules import CLASSIC_SIZE, HALF_MAX_SIZE, Issue, check
+from .rules import MAX_SIDE, Issue, check, default_goal
 from .scene import MARGIN, WALL_WIDTH, number_size
 
 HOVER_COLOR = "#f59e0b"
@@ -40,9 +40,11 @@ HINTS = {
 
 MODES = {
     "": "Обычный лабиринт",
+    "small": "Micromouse, малое поле",
     "classic": "Micromouse 16×16",
     "half": "Micromouse до 32×32",
 }
+DEFAULT_SIDE = {"": 20, "small": 8, "classic": 16, "half": 32}
 FORMATS = {"PNG": "Картинка PNG", "PDF": "Документ PDF", "JPG": "Картинка JPG"}
 
 Wall = tuple[Cell, Cell]
@@ -482,12 +484,7 @@ class App(ttk.Frame):
         return next(rules for rules, label in MODES.items() if label == self.mode.get())
 
     def _on_mode_change(self) -> None:
-        if self.rules == "classic":
-            size = CLASSIC_SIZE
-        elif self.rules == "half":
-            size = HALF_MAX_SIZE
-        else:
-            size = 20
+        size = DEFAULT_SIDE[self.rules]
         self.goal_centered = True
         self.central.set(bool(self.rules))
         self.width_var.set(str(size))
@@ -500,9 +497,9 @@ class App(ttk.Frame):
         for box in self.size_boxes:
             box.config(
                 state="disabled" if rules == "classic" else "normal",
-                to=HALF_MAX_SIZE if rules == "half" else MAX_SIZE,
+                to=MAX_SIDE.get(rules, MAX_SIZE),
             )
-        if rules == "half":
+        if rules in ("small", "half"):
             self.goal_frame.pack(fill="x", pady=(10, 0), before=self.length_frame)
         else:
             self.goal_frame.pack_forget()
@@ -520,7 +517,7 @@ class App(ttk.Frame):
             except ValueError:
                 pass
             else:
-                self._set_goal(((width - 2) // 2, (height - 2) // 2), (2, 2), height)
+                self._set_goal(*default_goal(self.rules, width, height), height)
         self._update_length_hint()
 
     def _on_goal_change(self) -> None:
@@ -539,7 +536,7 @@ class App(ttk.Frame):
     def _read_goal(self, width: int, height: int) -> tuple[Cell, tuple[int, int]]:
         """Левая верхняя ячейка и размер финиша для выбранного режима."""
         if self.rules == "classic":
-            return (7, 7), (2, 2)
+            return default_goal(self.rules, width, height)
         try:
             x, y, w, h = (int(var.get()) for var in self.goal_vars.values())
         except ValueError:
@@ -555,7 +552,7 @@ class App(ttk.Frame):
             size = int(self.width_var.get()), int(self.height_var.get())
         except ValueError:
             raise ValueError("Ширина и высота должны быть целыми числами.") from None
-        most = HALF_MAX_SIZE if self.rules == "half" else MAX_SIZE
+        most = MAX_SIDE.get(self.rules, MAX_SIZE)
         if not all(MIN_SIZE <= value <= most for value in size):
             raise ValueError(f"Ширина и высота должны быть от {MIN_SIZE} до {most}.")
         return size
@@ -722,8 +719,8 @@ class App(ttk.Frame):
         if self.rules != maze.rules:
             self.mode.set(MODES[maze.rules])
             self.central.set(bool(maze.rules))
-        center = ((maze.width - 2) // 2, (maze.height - 2) // 2)
-        self.goal_centered = not maze.rules or (maze.finish, maze.finish_size) == (center, (2, 2))
+        center = default_goal(maze.rules, maze.width, maze.height)
+        self.goal_centered = not maze.rules or (maze.finish, maze.finish_size) == center
         self.width_var.set(str(maze.width))
         self.height_var.set(str(maze.height))
         if maze.rules:

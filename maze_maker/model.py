@@ -8,7 +8,7 @@ Cell = tuple[int, int]  # (столбец, строка), отсчёт с нул
 
 MIN_SIZE = 2
 MAX_SIZE = 100
-RULES = ("", "classic", "half")
+RULES = ("", "small", "classic", "half")
 
 
 def rectangle(corner: Cell, size: tuple[int, int]) -> list[Cell]:

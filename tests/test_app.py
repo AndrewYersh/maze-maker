@@ -98,16 +98,19 @@ def test_generate_with_size_and_length(app):
     assert app.status.get().endswith("приводит к финишу")
 
 
-@pytest.mark.parametrize("rules", ["classic", "half"])
+@pytest.mark.parametrize("rules", ["small", "classic", "half"])
 def test_micromouse_mode(app, rules):
     choose_mode(app, rules)
-    size = {"classic": 16, "half": 32}[rules]
-    assert app.goal_frame.winfo_manager() == ("pack" if rules == "half" else "")
+    size = {"small": 8, "classic": 16, "half": 32}[rules]
+    assert app.goal_frame.winfo_manager() == ("" if rules == "classic" else "pack")
     app.generate()
     wait(app)
     maze = app.maze
     assert (maze.width, maze.height, maze.rules) == (size, size, rules)
-    assert (maze.finish, maze.finish_size) == ((size // 2 - 1, size // 2 - 1), (2, 2))
+    if rules == "small":
+        assert (maze.finish, maze.finish_size) == ((4, 3), (1, 1))
+    else:
+        assert (maze.finish, maze.finish_size) == ((size // 2 - 1, size // 2 - 1), (2, 2))
     assert "соблюдены" in app.rules_label["text"]
     assert "не работает" in app.status.get()
 
@@ -120,6 +123,29 @@ def test_micromouse_mode(app, rules):
     app.undo()  # к обычному лабиринту: режим и размер на панели возвращаются
     assert app.rules == "" and app.width_var.get() == "20"
     assert app.rules_label.winfo_manager() == ""
+
+
+def test_small_mode_survives_save_and_open(app, monkeypatch, tmp_path):
+    choose_mode(app, "small")
+    app.width_var.set("6")
+    app.height_var.set("7")
+    app.goal_vars["x"].set("4")
+    app.goal_vars["y"].set("5")
+    app.generate()
+    wait(app)
+    assert app.maze.goal_cells() == [(4, 1)]
+    monkeypatch.setattr(
+        app_module.filedialog, "asksaveasfilename", lambda **k: str(tmp_path / "s.html")
+    )
+    app.save()
+    choose_mode(app, "")
+    monkeypatch.setattr(
+        app_module.filedialog, "askopenfilename", lambda **k: str(tmp_path / "s.html")
+    )
+    app.open()
+    assert app.rules == "small"
+    assert [var.get() for var in app.goal_vars.values()] == ["4", "5", "1", "1"]
+    assert "соблюдены" in app.rules_label["text"]
 
 
 def test_half_mode_goal_fields(app):

@@ -2,6 +2,7 @@
 
 Классический лабиринт: https://micromouse.utad.pt/pages/maze_rules.html
 Половинный (до 32x32): https://ntf.or.jp/mouse/rule/kitei_micro-EN.html
+Малое поле - тренировочное: те же требования, но размер и финиш любые.
 """
 
 from __future__ import annotations
@@ -11,7 +12,18 @@ from dataclasses import dataclass, field
 from .model import Cell, Maze
 
 CLASSIC_SIZE = 16
-HALF_MAX_SIZE = 32
+MAX_SIDE = {"small": 16, "classic": CLASSIC_SIZE, "half": 32}
+
+
+def default_goal(rules: str, width: int, height: int) -> tuple[Cell, tuple[int, int]]:
+    """Левая верхняя ячейка и размер финиша в середине поля.
+
+    На малом поле финиш - одна ячейка; если середин несколько, берётся дальняя от
+    старта: на поле 4x4 рядом с ближней не помещается кольцевой проход.
+    """
+    if rules == "small":
+        return (width // 2, height - 1 - height // 2), (1, 1)
+    return ((width - 2) // 2, (height - 2) // 2), (2, 2)
 
 
 @dataclass
@@ -33,10 +45,9 @@ def check(maze: Maze) -> list[Issue]:
 
 def _check_size(maze: Maze) -> list[Issue]:
     size = (maze.width, maze.height)
-    if maze.rules == "half":
-        if max(size) > HALF_MAX_SIZE:
-            return [Issue(f"Поле больше {HALF_MAX_SIZE}×{HALF_MAX_SIZE}.")]
-        return []
+    if maze.rules != "classic":
+        most = MAX_SIDE[maze.rules]
+        return [Issue(f"Поле больше {most}×{most}.")] if max(size) > most else []
     if size != (CLASSIC_SIZE, CLASSIC_SIZE):
         return [Issue(f"Классическое поле должно быть {CLASSIC_SIZE}×{CLASSIC_SIZE}.")]
     if maze.finish != (7, 7) or maze.finish_size != (2, 2):
