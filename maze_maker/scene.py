@@ -17,10 +17,31 @@ SOLUTION_WIDTH = 0.16
 MARGIN = 0.5  # поле вокруг лабиринта
 MARK_RADIUS = 0.27
 
+# С числами в ячейках путь рисуется широкой бледной полосой, а старт - крупным
+# кругом, чтобы числа на них читались.
+WIDE_SOLUTION_WIDTH = 0.6
+WIDE_START_RADIUS = 0.42
+
 WALL_COLOR = "#1f2933"
 START_COLOR = "#2e9e5b"
 FINISH_COLOR = "#d64545"
 SOLUTION_COLOR = "#3b82f6"
+PALE_SOLUTION_COLOR = "#bfdbfe"
+NUMBER_COLOR = "#1f2933"
+MARK_NUMBER_COLOR = "#ffffff"
+
+DIGIT_WIDTH = 0.556  # ширина цифры Helvetica в долях размера шрифта
+DIGIT_HEIGHT = 0.72
+
+
+@dataclass
+class Number:
+    """Расстояние от финиша, написанное по центру ячейки."""
+
+    x: float
+    y: float
+    text: str
+    color: str
 
 
 @dataclass
@@ -29,11 +50,18 @@ class Scene:
     height: int
     walls: list[Segment]
     solution: list[Segment]
+    solution_width: float
+    solution_color: str
     start: tuple[float, float]  # центр круга
+    start_radius: float
     finish: list[tuple[float, float]]  # вершины ромба
+    numbers: list[Number]
+    number_size: float  # размер шрифта
 
 
-def build_scene(maze: Maze, show_solution: bool = False) -> Scene:
+def build_scene(
+    maze: Maze, show_solution: bool = False, show_distances: bool = False
+) -> Scene:
     path = maze.solve() if show_solution else None
     x, y = maze.finish[0] + 0.5, maze.finish[1] + 0.5
     r = MARK_RADIUS * 1.2
@@ -42,9 +70,28 @@ def build_scene(maze: Maze, show_solution: bool = False) -> Scene:
         height=maze.height,
         walls=_wall_segments(maze),
         solution=_path_segments(path) if path else [],
+        solution_width=WIDE_SOLUTION_WIDTH if show_distances else SOLUTION_WIDTH,
+        solution_color=PALE_SOLUTION_COLOR if show_distances else SOLUTION_COLOR,
         start=(maze.start[0] + 0.5, maze.start[1] + 0.5),
+        start_radius=WIDE_START_RADIUS if show_distances else MARK_RADIUS,
         finish=[(x, y - r), (x + r, y), (x, y + r), (x - r, y)],
+        numbers=_numbers(maze) if show_distances else [],
+        number_size=number_size(maze),
     )
+
+
+def number_size(maze: Maze) -> float:
+    """Размер шрифта, при котором в ячейку поместится любое расстояние."""
+    digits = len(str(maze.width * maze.height - 1))
+    return min(0.42, 0.76 / (DIGIT_WIDTH * digits))
+
+
+def _numbers(maze: Maze) -> list[Number]:
+    marks = (maze.start, maze.finish)
+    return [
+        Number(x + 0.5, y + 0.5, str(d), MARK_NUMBER_COLOR if (x, y) in marks else NUMBER_COLOR)
+        for (x, y), d in maze.distances().items()
+    ]
 
 
 def _wall_segments(maze: Maze) -> list[Segment]:

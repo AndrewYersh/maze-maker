@@ -2,12 +2,13 @@
 
 import time
 import tkinter as tk
+from types import SimpleNamespace
 
 import pytest
 
 from maze_maker import app as app_module
 from maze_maker.app import App, wall_at
-from maze_maker.export import load_html
+from maze_maker.export import load_html, render_pdf
 from maze_maker.model import Maze
 
 
@@ -87,7 +88,20 @@ def test_generate_with_size_and_length(app):
     wait(app)
     assert (app.maze.width, app.maze.height) == (15, 12)
     assert len(app.maze.solve()) - 1 == 77
-    assert app.status.get().endswith("77")
+    assert "шагов: 77\n" in app.status.get()
+    assert app.status.get().endswith("приводит к финишу")
+
+
+def test_generate_central_maze(app):
+    app.central.set(True)
+    app.use_length.set(True)
+    app.length_var.set("81")
+    assert "от 18 до примерно 200" in app.length_hint.get()
+    assert str(app.random_check["state"]) == "disabled"
+    app.generate()
+    wait(app)
+    assert app.maze.finish in {(9, 9), (9, 10), (10, 9), (10, 10)}
+    assert "шагов: 81\nПравило руки: не работает" in app.status.get()
 
 
 @pytest.mark.parametrize(("width", "length"), [("abc", "10"), ("500", "10"), ("20", "x"), ("20", "41")])
@@ -122,6 +136,61 @@ def test_save_open_and_export(app, monkeypatch, tmp_path):
     assert app.maze == saved
     assert app.width_var.get() == "20"
 
-    monkeypatch.setattr(dialogs, "asksaveasfilename", lambda **k: str(tmp_path / "m.pdf"))
+
+def test_export_dialog_options(app, monkeypatch, tmp_path):
+    path = tmp_path / "m.pdf"
+    monkeypatch.setattr(app_module.filedialog, "asksaveasfilename", lambda **k: str(path))
     app.export()
-    assert (tmp_path / "m.pdf").read_bytes().startswith(b"%PDF")
+    dialog = app.export_dialog
+    assert not dialog.solution.get() and not dialog.distances.get()
+    dialog.distances.set(True)
+    dialog.accept()
+    assert path.read_bytes() == render_pdf(app.maze, show_distances=True)
+
+    app.show_solution.set(True)
+    app.show_distances.set(True)
+    app.export()  # параметры берутся с экрана
+    app.export_dialog.accept()
+    assert path.read_bytes() == render_pdf(app.maze, True, True)
+
+    path.unlink()
+    app.export()
+    app.export_dialog.destroy()
+    assert not path.exists()
+
+
+def test_distances_are_available_only_with_solution(app):
+    assert str(app.distances_check["state"]) == "disabled"
+    app.show_distances.set(True)
+    assert not app.with_distances
+    app.show_solution.set(True)
+    app.refresh()
+    assert str(app.distances_check["state"]) == "normal"
+    assert app.with_distances
+
+
+def test_hover_shows_distance(app):
+    app.show_solution.set(True)
+    app.show_distances.set(True)
+    app.refresh()
+    app._on_hover(SimpleNamespace(x=app._to_screen(3.5, 2.5)[0], y=app._to_screen(3.5, 2.5)[1]))
+    distance = app.maze.distances()[(3, 2)]
+    assert app.cell_info.get() == f"Столбец 4, строка 3: до финиша {distance}"
+    app.history.replace(Maze(100, 100, walls=False))
+    app.refresh()
+    assert "слишком мелкие" in app.cell_info.get()
+
+
+def test_help_tab(app):
+    app.show_help()
+    app.root.update()
+    assert app.tabs.tab(app.tabs.select(), "text") == "Help"
+    text = app.help_tab.text.get("1.0", "end")
+    assert "Быстрый старт" in text and "Расстояния от финиша" in text
+    before = app.maze
+    app.history.replace(Maze(5, 5))
+    app.undo()  # лабиринт не виден, поэтому не меняется
+    assert app.maze.width == 5
+    app.tabs.select(app.maze_tab)
+    app.undo()
+    assert app.maze == before

@@ -1,5 +1,6 @@
 import pytest
 
+from maze_maker.generator import generate
 from maze_maker.history import History
 from maze_maker.model import Maze
 
@@ -13,6 +14,31 @@ def test_solve_finds_shortest_path():
     path = maze.solve()
     assert path[0] == (0, 0) and path[-1] == (2, 2)
     assert len(path) == 5
+
+
+def test_distances_from_finish():
+    maze = Maze(3, 2, walls=False)
+    maze.set_wall((2, 0), (2, 1), True)  # финиш (2, 1) доступен только слева
+    maze.set_wall((0, 0), (1, 0), True)
+    maze.set_wall((0, 0), (0, 1), True)  # угол отрезан
+    assert maze.distances() == {(2, 1): 0, (1, 1): 1, (0, 1): 2, (1, 0): 2, (2, 0): 3}
+    assert maze.solve() is None
+    maze.set_start((2, 0))
+    assert maze.solve() == [(2, 0), (1, 0), (1, 1), (2, 1)]
+
+
+def test_wall_following():
+    assert generate(12, 12).solvable_by_wall_following()
+    # Одинокая ячейка в середине открытого поля: вдоль границы до неё не дойти.
+    maze = Maze(5, 5, walls=False)
+    maze.set_finish((2, 2))
+    maze.set_wall((2, 2), (1, 2), True)
+    assert not maze.solvable_by_wall_following()
+    # Стена до самой границы приводит руку к финишу.
+    maze.set_wall((1, 1), (2, 1), True)
+    maze.set_wall((1, 0), (2, 0), True)
+    assert maze.solvable_by_wall_following()
+    assert not Maze(3, 3).solvable_by_wall_following()
 
 
 def test_walls_are_symmetric_and_block_passage():

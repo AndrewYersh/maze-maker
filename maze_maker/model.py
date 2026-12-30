@@ -99,24 +99,54 @@ class Maze:
             result.append((x, y + 1))
         return result
 
-    def solve(self) -> list[Cell] | None:
-        """Кратчайший путь от старта до финиша или None, если пути нет."""
-        came_from: dict[Cell, Cell | None] = {self.start: None}
-        queue = deque([self.start])
+    def distances(self, origin: Cell | None = None) -> dict[Cell, int]:
+        """Число шагов от origin (по умолчанию от финиша) до каждой доступной ячейки."""
+        origin = origin or self.finish
+        found = {origin: 0}
+        queue = deque([origin])
         while queue:
             cell = queue.popleft()
-            if cell == self.finish:
-                path = []
-                step: Cell | None = cell
-                while step is not None:
-                    path.append(step)
-                    step = came_from[step]
-                return path[::-1]
             for neighbour in self.open_neighbours(cell):
-                if neighbour not in came_from:
-                    came_from[neighbour] = cell
+                if neighbour not in found:
+                    found[neighbour] = found[cell] + 1
                     queue.append(neighbour)
-        return None
+        return found
+
+    def solve(self) -> list[Cell] | None:
+        """Кратчайший путь от старта до финиша или None, если пути нет."""
+        distances = self.distances()
+        if self.start not in distances:
+            return None
+        path = [self.start]
+        while path[-1] != self.finish:
+            path.append(min(self.open_neighbours(path[-1]), key=distances.__getitem__))
+        return path
+
+    def solvable_by_wall_following(self) -> bool:
+        """Приводит ли к финишу правило правой или левой руки.
+
+        Проверяются обе руки и все направления, в которых можно встать на старте.
+        """
+        directions = ((1, 0), (0, 1), (-1, 0), (0, -1))  # по часовой стрелке
+        for hand in (1, -1):  # правая, левая
+            seen = set()
+            for heading in range(4):
+                cell = self.start
+                # Движение обратимо, поэтому повтор состояния означает хождение по кругу.
+                while (cell, heading) not in seen:
+                    if cell == self.finish:
+                        return True
+                    seen.add((cell, heading))
+                    exits = self.open_neighbours(cell)
+                    if not exits:
+                        break
+                    for turn in (hand, 0, -hand, 2):
+                        dx, dy = directions[(heading + turn) % 4]
+                        ahead = (cell[0] + dx, cell[1] + dy)
+                        if ahead in exits:
+                            cell, heading = ahead, (heading + turn) % 4
+                            break
+        return False
 
     # --- сериализация ----------------------------------------------------
 

@@ -26,12 +26,40 @@ def test_html_is_self_contained_and_hides_solution(maze):
     assert "<svg" in html
     assert not re.search(r"@[A-Z_]+@", html)
     assert "http" not in html.replace("http://www.w3.org/2000/svg", "")
-    assert 'style="display:none"' in html
-    assert 'style="display:none"' not in render_html(maze, show_solution=True)
+    assert 'class=""' in html
+    assert 'class="with-solution"' in render_html(maze, show_solution=True)
+    assert 'class="with-solution with-distances"' in render_html(maze, True, True)
 
 
 def test_html_without_path_has_no_solution_button():
-    assert "<button" not in render_html(Maze(3, 3))
+    html = render_html(Maze(3, 3))
+    assert "Показать решение" not in html
+    assert "Показать расстояния от финиша" in html
+
+
+def test_html_has_distance_for_every_reachable_cell(maze):
+    texts = re.findall(r"<text [^>]*>(\d+)</text>", render_html(maze))
+    assert sorted(map(int, texts)) == sorted(maze.distances().values())
+    assert len(texts) == 12 * 8
+
+
+def test_pdf_distances_are_optional(maze):
+    assert b" Tj" not in render_pdf(maze)
+    texts = re.findall(rb"\((\d+)\) Tj", render_pdf(maze, show_distances=True))
+    assert sorted(map(int, texts)) == sorted(maze.distances().values())
+
+
+def test_image_distances_only_touch_reachable_cells():
+    maze = Maze(3, 3, walls=False)
+    maze.set_wall((0, 2), (0, 1), True)  # ячейка (0, 2) отрезана
+    maze.set_wall((0, 2), (1, 2), True)
+
+    def cell(image, x, y):
+        return image.crop((x * 40 + 26, y * 40 + 26, x * 40 + 54, y * 40 + 54)).tobytes()
+
+    plain, numbered = render_image(maze), render_image(maze, show_distances=True)
+    assert cell(plain, 1, 1) != cell(numbered, 1, 1)
+    assert cell(plain, 0, 2) == cell(numbered, 0, 2)
 
 
 @pytest.mark.parametrize(
@@ -93,7 +121,7 @@ def test_export_pdf(maze, tmp_path):
     assert b"/MediaBox [0 0 841.89 595.28]" in data  # широкий лабиринт - альбомный лист
     # Таблица ссылок указывает ровно на начала объектов.
     offsets = [int(m) for m in re.findall(rb"(\d{10}) 00000 n", data)]
-    assert [data[o : o + 7] for o in offsets] == [b"%d 0 obj" % n for n in (1, 2, 3, 4)]
+    assert [data[o : o + 7] for o in offsets] == [b"%d 0 obj" % n for n in (1, 2, 3, 4, 5)]
     xref = int(re.search(rb"startxref\n(\d+)", data)[1])
     assert data[xref : xref + 4] == b"xref"
 

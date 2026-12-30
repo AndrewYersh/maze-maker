@@ -12,12 +12,20 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import ImageTk
 
 from .export import export, load_html, render_image, save_html
-from .generator import generate, generate_with_length, length_bounds
+from .generator import (
+    central_finishes,
+    generate,
+    generate_central,
+    generate_with_length,
+    length_bounds,
+)
 from .history import History
+from .help import HelpTab
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
-from .scene import MARGIN, WALL_WIDTH
+from .scene import MARGIN, WALL_WIDTH, number_size
 
 HOVER_COLOR = "#f59e0b"
+MIN_FONT = 7  # мельче числа на экране не прочитать
 HINTS = {
     "walls": "Щёлкните между ячейками, чтобы поставить или убрать стену. "
     "Можно вести мышь с нажатой кнопкой.",
@@ -60,17 +68,29 @@ class App(ttk.Frame):
         self.use_length = tk.BooleanVar(value=False)
         self.length_var = tk.StringVar(value="100")
         self.random_ends = tk.BooleanVar(value=False)
+        self.central = tk.BooleanVar(value=False)
         self.tool = tk.StringVar(value="walls")
         self.show_solution = tk.BooleanVar(value=False)
+        self.show_distances = tk.BooleanVar(value=False)
+        self.distances: dict[Cell, int] = {}
+        self.cell_info = tk.StringVar()
+        self.export_dialog: ExportDialog | None = None
         self.length_hint = tk.StringVar()
         self.tool_hint = tk.StringVar()
         self.status = tk.StringVar()
 
         self._build_menu()
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill="both", expand=True)
+        self.maze_tab = ttk.Frame(self.tabs)
+        self.help_tab = HelpTab(self.tabs)
+        self.tabs.add(self.maze_tab, text="Лабиринт")
+        self.tabs.add(self.help_tab, text="Help")
         self._build_panel()
         self._build_canvas()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        for var in (self.width_var, self.height_var, self.use_length, self.random_ends):
+        options = (self.use_length, self.random_ends, self.central)
+        for var in (self.width_var, self.height_var, *options):
             var.trace_add("write", lambda *_: self._update_length_hint())
         self.refresh()
         self._update_tool()
@@ -96,8 +116,18 @@ class App(ttk.Frame):
         edit_menu.add_command(label="Повторить", accelerator="Ctrl+Y", command=self.redo)
         menu.add_cascade(label="Файл", menu=file_menu)
         menu.add_cascade(label="Правка", menu=edit_menu)
+        menu.add_command(label="Help", command=self.show_help)
         self.root.config(menu=menu)
         self.root.bind_all("<Control-KeyPress>", self._on_shortcut)
+        self.root.bind_all("<F1>", lambda _: self.show_help())
+
+    def show_help(self) -> None:
+        self.tabs.select(self.help_tab)
+
+    @property
+    def with_distances(self) -> bool:
+        """Расстояния на экране - дополнение к решению."""
+        return self.show_solution.get() and self.show_distances.get()
 
     def _on_shortcut(self, event: tk.Event) -> None:
         # В Windows keycode - код клавиши, не зависящий от раскладки: сочетания
@@ -109,7 +139,7 @@ class App(ttk.Frame):
             action()
 
     def _build_panel(self) -> None:
-        panel = ttk.Frame(self, padding=12)
+        panel = ttk.Frame(self.maze_tab, padding=12)
         panel.pack(side="left", fill="y")
 
         size = ttk.LabelFrame(panel, text="Размер, ячеек", padding=8)
@@ -140,15 +170,23 @@ class App(ttk.Frame):
             row=2, column=0, columnspan=2, sticky="w", pady=(4, 0)
         )
 
+        ttk.Checkbutton(
+            panel,
+            text="Финиш в центре, не проходится\nпо правилу правой/левой руки",
+            variable=self.central,
+        ).pack(anchor="w", pady=(10, 0))
+
         self.generate_button = ttk.Button(panel, text="Сгенерировать", command=self.generate)
         self.generate_button.pack(fill="x", pady=(10, 0), ipady=4)
 
         tools = ttk.LabelFrame(panel, text="Редактирование", padding=8)
         tools.pack(fill="x", pady=(16, 0))
+        modes = ttk.Frame(tools)
+        modes.pack(fill="x")
         for label, value in (("Стены", "walls"), ("Старт", "start"), ("Финиш", "finish")):
             ttk.Radiobutton(
-                tools, text=label, value=value, variable=self.tool, command=self._update_tool
-            ).pack(anchor="w")
+                modes, text=label, value=value, variable=self.tool, command=self._update_tool
+            ).pack(side="left", padx=(0, 10))
         ttk.Label(tools, textvariable=self.tool_hint, wraplength=230, foreground="#52606d").pack(
             anchor="w", pady=(4, 0)
         )
@@ -164,39 +202,57 @@ class App(ttk.Frame):
         ttk.Checkbutton(
             panel, text="Показать решение", variable=self.show_solution, command=self.refresh
         ).pack(anchor="w", pady=(16, 0))
+        self.distances_check = ttk.Checkbutton(
+            panel, text="Расстояния от финиша", variable=self.show_distances, command=self.refresh
+        )
+        self.distances_check.pack(anchor="w", padx=(20, 0), pady=(4, 0))
         ttk.Label(panel, textvariable=self.status, wraplength=250).pack(anchor="w", pady=(6, 0))
+        ttk.Label(panel, textvariable=self.cell_info, wraplength=250, foreground="#52606d").pack(
+            anchor="w", pady=(4, 0)
+        )
 
         files = ttk.Frame(panel)
         files.pack(side="bottom", fill="x")
-        for label, command in (
-            ("Открыть…", self.open),
-            ("Сохранить в HTML", self.save),
-            ("Экспорт в PNG / PDF…", self.export),
+        for row, (label, command) in enumerate(
+            (
+                ("Открыть…", self.open),
+                ("Сохранить в HTML", self.save),
+                ("Экспорт в PNG / PDF…", self.export),
+            )
         ):
-            ttk.Button(files, text=label, command=command).pack(fill="x", pady=(6, 0))
+            ttk.Button(files, text=label, command=command).grid(
+                row=row // 2, column=row % 2, columnspan=1 + row // 2, sticky="ew", pady=(6, 0)
+            )
+        files.columnconfigure(1, weight=1)
 
     def _build_canvas(self) -> None:
-        self.canvas = tk.Canvas(self, background="white", highlightthickness=0)
+        self.canvas = tk.Canvas(self.maze_tab, background="white", highlightthickness=0)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Button-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Motion>", self._on_hover)
-        self.canvas.bind("<Leave>", lambda _: self.canvas.delete("hover"))
+        self.canvas.bind("<Leave>", self._on_leave)
 
     # --- отображение -----------------------------------------------------
 
     def refresh(self) -> None:
         """Обновляет всё, что зависит от лабиринта."""
-        path = self.maze.solve()
-        if path:
-            self.status.set(f"Длина кратчайшего пути, шагов: {len(path) - 1}")
+        self.distances = self.maze.distances()
+        length = self.distances.get(self.maze.start)
+        if length is not None:
+            status = f"Длина кратчайшего пути, шагов: {length}"
+            if self.drag_state is None:  # проверка заметно замедлила бы рисование
+                works = self.maze.solvable_by_wall_following()
+                status += "\nПравило руки: " + ("приводит к финишу" if works else "не работает")
+            self.status.set(status)
         else:
             self.status.set("Пути от старта до финиша нет")
         name = self.file.name if self.file else "Новый лабиринт"
         self.root.title(f"{'*' if self.history.modified else ''}{name} - Maze Maker")
         self._update_length_hint()
+        self.distances_check.config(state="normal" if self.show_solution.get() else "disabled")
         self.draw()
 
     def draw(self) -> None:
@@ -210,7 +266,11 @@ class App(ttk.Frame):
             (view_w - maze.width * self.scale) // 2,
             (view_h - maze.height * self.scale) // 2,
         )
-        image = render_image(maze, self.show_solution.get(), self.scale)
+        readable = number_size(maze) * self.scale >= MIN_FONT
+        self._show_cell_info(None)
+        image = render_image(
+            maze, self.show_solution.get(), self.with_distances and readable, self.scale
+        )
         self.picture = ImageTk.PhotoImage(image)  # tkinter сам ссылку не хранит
         canvas.create_image(
             self.origin[0] - round(MARGIN * self.scale),
@@ -218,6 +278,20 @@ class App(ttk.Frame):
             image=self.picture,
             anchor="nw",
         )
+
+    def _show_cell_info(self, cell: Cell | None) -> None:
+        """Расстояние для ячейки под мышью или подсказка, если чисел не видно."""
+        info = ""
+        if self.with_distances:
+            if cell is not None and self.maze.contains(cell):
+                distance = self.distances.get(cell)
+                info = (
+                    f"Столбец {cell[0] + 1}, строка {cell[1] + 1}: "
+                    + ("до финиша не дойти" if distance is None else f"до финиша {distance}")
+                )
+            elif number_size(self.maze) * self.scale < MIN_FONT:
+                info = "Ячейки слишком мелкие для чисел. Наведите мышь на ячейку."
+        self.cell_info.set(info)
 
     def _to_screen(self, x: float, y: float) -> tuple[float, float]:
         return self.origin[0] + x * self.scale, self.origin[1] + y * self.scale
@@ -237,7 +311,8 @@ class App(ttk.Frame):
         enabled = self.use_length.get()
         state = "normal" if enabled else "disabled"
         self.length_box.config(state=state)
-        self.random_check.config(state=state)
+        central = self.central.get()
+        self.random_check.config(state="normal" if enabled and not central else "disabled")
         hint = ""
         if enabled:
             try:
@@ -245,13 +320,30 @@ class App(ttk.Frame):
             except ValueError:
                 pass
             else:
-                if self.random_ends.get():
+                if central:
+                    hint = self._central_hint(width, height)
+                elif self.random_ends.get():
                     hint = f"Возможная длина: от 1 до {width * height - 1}."
                 else:
                     low, high = length_bounds(width, height, *self._endpoints(width, height))
                     kind = "нечётная" if low % 2 else "чётная"
                     hint = f"Для этих старта и финиша: {kind}, от {low} до {high}."
         self.length_hint.set(hint)
+
+    def _central_hint(self, width: int, height: int) -> str:
+        start = self._endpoints(width, height)[0]
+        lows = [
+            length_bounds(width, height, start, cell)[0]
+            for cell in central_finishes(width, height, start)
+        ]
+        if not lows:
+            return "Старт слишком близко к центру или поле слишком маленькое."
+        kind = ""
+        if len({low % 2 for low in lows}) == 1:
+            kind = "нечётная, " if lows[0] % 2 else "чётная, "
+        # Верхняя граница - опытная: дальше построение часто не удаётся.
+        high = max(max(lows), width * height // 2)
+        return f"Для финиша в центре: {kind}от {min(lows)} до примерно {high}."
 
     # --- генерация -------------------------------------------------------
 
@@ -286,10 +378,13 @@ class App(ttk.Frame):
             return
         ends = self._endpoints(width, height)
         random_ends = self.random_ends.get()
+        central = self.central.get()
 
         def work() -> None:
             try:
-                if length is None:
+                if central:
+                    result = generate_central(width, height, length, ends[0])
+                elif length is None:
                     result = generate(width, height, *ends)
                 elif random_ends:
                     result = generate_with_length(width, height, length)
@@ -362,14 +457,22 @@ class App(ttk.Frame):
             self.refresh()
 
     def _on_release(self, _event: tk.Event) -> None:
-        self.drag_state = None
+        if self.drag_state is not None:
+            self.drag_state = None
+            self.refresh()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self.canvas.delete("hover")
+        self._show_cell_info(None)
 
     def _on_hover(self, event: tk.Event) -> None:
-        """Подсвечивает стену, которую изменит щелчок."""
+        """Подсвечивает стену, которую изменит щелчок, и сообщает расстояние."""
         self.canvas.delete("hover")
+        x, y = self._to_maze(event)
+        self._show_cell_info((int(x // 1), int(y // 1)))
         if self.tool.get() != "walls" or self.busy:
             return
-        wall = wall_at(self.maze, *self._to_maze(event))
+        wall = wall_at(self.maze, x, y)
         if wall:
             (ax, ay), (bx, by) = wall
             end = (bx, by + 1) if ay == by else (bx + 1, by)
@@ -388,7 +491,9 @@ class App(ttk.Frame):
         self._travel(self.history.redo)
 
     def _travel(self, move) -> None:
-        if not self.busy and self.drag_state is None and move():
+        # На вкладке Help правки были бы не видны.
+        visible = self.tabs.select() == str(self.maze_tab)
+        if visible and not self.busy and self.drag_state is None and move():
             self._show_size()
             self.refresh()
 
@@ -432,7 +537,7 @@ class App(ttk.Frame):
 
     def _write(self, path: Path) -> bool:
         try:
-            save_html(self.maze, path, self.show_solution.get())
+            save_html(self.maze, path, self.show_solution.get(), self.with_distances)
         except OSError as error:
             messagebox.showerror("Не удалось сохранить файл", str(error), parent=self.root)
             return False
@@ -442,6 +547,12 @@ class App(ttk.Frame):
         return True
 
     def export(self) -> None:
+        """Спрашивает, что добавить на рисунок, затем имя файла."""
+        if self.busy or (self.export_dialog and self.export_dialog.winfo_exists()):
+            return
+        self.export_dialog = ExportDialog(self)
+
+    def export_file(self, show_solution: bool, show_distances: bool) -> None:
         name = filedialog.asksaveasfilename(
             parent=self.root,
             title="Экспорт лабиринта",
@@ -452,7 +563,7 @@ class App(ttk.Frame):
         if not name:
             return
         try:
-            export(self.maze, name, self.show_solution.get())
+            export(self.maze, name, show_solution, show_distances)
         except (OSError, ValueError) as error:
             messagebox.showerror("Не удалось экспортировать", str(error), parent=self.root)
 
@@ -470,6 +581,43 @@ class App(ttk.Frame):
             self.root.destroy()
 
 
+class ExportDialog(tk.Toplevel):
+    """Параметры экспорта. Вначале совпадают с тем, что видно на экране."""
+
+    def __init__(self, app: App):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Экспорт")
+        self.resizable(False, False)
+        self.transient(app.root)
+        self.solution = tk.BooleanVar(self, value=app.show_solution.get())
+        self.distances = tk.BooleanVar(self, value=app.with_distances)
+
+        body = ttk.Frame(self, padding=16)
+        body.pack()
+        ttk.Label(body, text="Добавить на рисунок:").pack(anchor="w")
+        ttk.Checkbutton(body, text="Решение", variable=self.solution).pack(anchor="w", pady=(8, 0))
+        ttk.Checkbutton(
+            body, text="Расстояния от финиша до всех ячеек", variable=self.distances
+        ).pack(anchor="w", pady=(4, 0))
+        buttons = ttk.Frame(body)
+        buttons.pack(anchor="e", pady=(16, 0))
+        proceed = ttk.Button(buttons, text="Выбрать файл…", command=self.accept)
+        proceed.pack(side="left")
+        ttk.Button(buttons, text="Отмена", command=self.destroy).pack(side="left", padx=(8, 0))
+        self.bind("<Return>", lambda _: self.accept())
+        self.bind("<Escape>", lambda _: self.destroy())
+        self.geometry(f"+{app.root.winfo_rootx() + 80}+{app.root.winfo_rooty() + 80}")
+        self.wait_visibility()
+        self.grab_set()
+        proceed.focus_set()
+
+    def accept(self) -> None:
+        options = self.solution.get(), self.distances.get()
+        self.destroy()
+        self.app.export_file(*options)
+
+
 def main() -> None:
     if sys.platform == "win32":
         import ctypes
@@ -479,7 +627,16 @@ def main() -> None:
     root = tk.Tk()
     # Отступы и размеры заданы для 96 точек на дюйм.
     ratio = root.winfo_fpixels("1i") / 96
-    root.geometry(f"{round(1080 * ratio)}x{round(760 * ratio)}")
-    root.minsize(round(760 * ratio), round(640 * ratio))
-    App(root).pack(fill="both", expand=True)
+    app = App(root)
+    app.pack(fill="both", expand=True)
+    root.update_idletasks()
+    # Запас - на подсказки, которые появляются по ходу работы.
+    least = app.maze_tab.winfo_reqheight() + round(90 * ratio)
+    # Заголовок, меню и панель задач тоже занимают место, поэтому окно ставим сами:
+    # система может открыть его так, что низ уйдёт за край экрана.
+    height = min(max(least, round(800 * ratio)), root.winfo_screenheight() - round(130 * ratio))
+    width = round(1080 * ratio)
+    left = max(0, (root.winfo_screenwidth() - width) // 2)
+    root.geometry(f"{width}x{height}+{left}+{round(8 * ratio)}")
+    root.minsize(round(760 * ratio), min(least, height))
     root.mainloop()

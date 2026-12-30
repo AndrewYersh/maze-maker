@@ -6,18 +6,24 @@ import json
 import re
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from .model import Maze
 from .scene import (
+    DIGIT_HEIGHT,
+    DIGIT_WIDTH,
     FINISH_COLOR,
     MARGIN,
     MARK_RADIUS,
+    NUMBER_COLOR,
+    PALE_SOLUTION_COLOR,
     SOLUTION_COLOR,
     SOLUTION_WIDTH,
     START_COLOR,
     WALL_COLOR,
     WALL_WIDTH,
+    WIDE_SOLUTION_WIDTH,
+    WIDE_START_RADIUS,
     Scene,
     Segment,
     build_scene,
@@ -26,14 +32,16 @@ from .scene import (
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
 
 
-def export(maze: Maze, path: str | Path, show_solution: bool = False) -> None:
+def export(
+    maze: Maze, path: str | Path, show_solution: bool = False, show_distances: bool = False
+) -> None:
     """Экспортирует в формат, определяемый расширением файла: png, jpg или pdf."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix in IMAGE_SUFFIXES:
-        render_image(maze, show_solution).save(path)
+        render_image(maze, show_solution, show_distances).save(path)
     elif suffix == ".pdf":
-        path.write_bytes(render_pdf(maze, show_solution))
+        path.write_bytes(render_pdf(maze, show_solution, show_distances))
     else:
         raise ValueError(f"Неизвестный формат «{suffix}». Поддерживаются PNG, JPG и PDF.")
 
@@ -41,9 +49,11 @@ def export(maze: Maze, path: str | Path, show_solution: bool = False) -> None:
 # --- картинка ------------------------------------------------------------
 
 
-def render_image(maze: Maze, show_solution: bool = False, cell: int = 40) -> Image.Image:
+def render_image(
+    maze: Maze, show_solution: bool = False, show_distances: bool = False, cell: int = 40
+) -> Image.Image:
     """Рисует лабиринт; cell - размер ячейки в пикселях."""
-    scene = build_scene(maze, show_solution)
+    scene = build_scene(maze, show_solution, show_distances)
     margin = round(MARGIN * cell)
     size = (scene.width * cell + 2 * margin, scene.height * cell + 2 * margin)
     image = Image.new("RGB", size, "white")
@@ -60,12 +70,18 @@ def render_image(maze: Maze, show_solution: bool = False, cell: int = 40) -> Ima
             (px0, py0), (px1, py1) = point(left, top), point(right, bottom)
             draw.rectangle((px0 - half, py0 - half, px1 + half - 1, py1 + half - 1), fill=color)
 
-    lines(scene.solution, SOLUTION_WIDTH, SOLUTION_COLOR)
+    lines(scene.solution, scene.solution_width, scene.solution_color)
     cx, cy = point(*scene.start)
-    r = MARK_RADIUS * cell
+    r = scene.start_radius * cell
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=START_COLOR)
     draw.polygon([point(*p) for p in scene.finish], fill=FINISH_COLOR)
     lines(scene.walls, WALL_WIDTH, WALL_COLOR)
+    if scene.numbers:
+        font = ImageFont.load_default(scene.number_size * cell)
+        for number in scene.numbers:
+            draw.text(
+                point(number.x, number.y), number.text, fill=number.color, font=font, anchor="mm"
+            )
     return image
 
 
@@ -76,9 +92,9 @@ PAGE_MARGIN = 36.0
 MAX_CELL = 42.0  # около 15 мм, чтобы маленький лабиринт не растягивался
 
 
-def render_pdf(maze: Maze, show_solution: bool = False) -> bytes:
+def render_pdf(maze: Maze, show_solution: bool = False, show_distances: bool = False) -> bytes:
     """Векторный PDF: одна страница A4, ориентация по форме лабиринта."""
-    scene = build_scene(maze, show_solution)
+    scene = build_scene(maze, show_solution, show_distances)
     page_w, page_h = A4 if scene.height >= scene.width else A4[::-1]
     cell = min(
         MAX_CELL,
@@ -92,17 +108,19 @@ def render_pdf(maze: Maze, show_solution: bool = False) -> bytes:
         [
             f"{cell:.4f} 0 0 {-cell:.4f} {left:.4f} {top:.4f} cm",
             "2 J",
-            _pdf_lines(scene.solution, SOLUTION_WIDTH, SOLUTION_COLOR),
+            _pdf_lines(scene.solution, scene.solution_width, scene.solution_color),
             _pdf_marks(scene),
             _pdf_lines(scene.walls, WALL_WIDTH, WALL_COLOR),
+            _pdf_numbers(scene),
         ]
     ).encode("ascii")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] "
-        "/Resources << >> /Contents 4 0 R >>".encode("ascii"),
+        "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".encode("ascii"),
         b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
     output = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
@@ -132,7 +150,7 @@ def _pdf_lines(segments: list[Segment], width: float, color: str) -> str:
 def _pdf_marks(scene: Scene) -> str:
     # Круг складывается из четырёх кривых Безье.
     x, y = scene.start
-    r = MARK_RADIUS
+    r = scene.start_radius
     k = r * 0.5523
     circle = [f"{x + r:.4f} {y:.4f} m"]
     for x1, y1, x2, y2, x3, y3 in (
@@ -151,6 +169,21 @@ def _pdf_marks(scene: Scene) -> str:
     )
 
 
+def _pdf_numbers(scene: Scene) -> str:
+    if not scene.numbers:
+        return ""
+    size = scene.number_size
+    lines = ["BT", f"/F1 {size:.4f} Tf"]
+    for number in scene.numbers:
+        x = number.x - DIGIT_WIDTH * size * len(number.text) / 2
+        y = number.y + DIGIT_HEIGHT * size / 2
+        # Ось y сцены направлена вниз, поэтому текст отражаем обратно.
+        lines.append(
+            f"{_pdf_color(number.color)} rg 1 0 0 -1 {x:.4f} {y:.4f} Tm ({number.text}) Tj"
+        )
+    return "\n".join([*lines, "ET"])
+
+
 # --- HTML ----------------------------------------------------------------
 
 _HTML = """<!DOCTYPE html>
@@ -164,41 +197,62 @@ _HTML = """<!DOCTYPE html>
          align-items: center; justify-content: center; gap: 12px;
          font: 16px system-ui, sans-serif; background: #fff; color: @WALL@; }
   svg { width: min(96vw, calc(88vh * @VIEW_W@ / @VIEW_H@)); height: auto; }
+  svg:not(.with-solution) #solution, svg:not(.with-distances) #distances { display: none; }
+  .with-distances #solution { stroke: @PALE_SOLUTION@; stroke-width: @WIDE_SOLUTION_WIDTH@; }
+  .with-distances #start { r: @WIDE_RADIUS@px; }
+  #distances { fill: @NUMBER_COLOR@; font: @NUMBER_SIZE@px Helvetica, Arial, sans-serif; text-anchor: middle; }
   button { font: inherit; padding: 6px 16px; cursor: pointer; }
   @media print { button { display: none; } svg { width: 100%; max-height: 96vh; } }
 </style>
 </head>
 <body>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="@VIEW_X@ @VIEW_X@ @VIEW_W@ @VIEW_H@"
+<svg xmlns="http://www.w3.org/2000/svg" class="@CLASSES@" viewBox="@VIEW_X@ @VIEW_X@ @VIEW_W@ @VIEW_H@"
      role="img" aria-label="Лабиринт @WIDTH@ на @HEIGHT@">
 <path id="solution" d="@SOLUTION_D@" fill="none" stroke="@SOLUTION@"
-      stroke-width="@SOLUTION_WIDTH@" stroke-linecap="square"@HIDDEN@/>
-<circle cx="@START_X@" cy="@START_Y@" r="@RADIUS@" fill="@START@"><title>Старт</title></circle>
+      stroke-width="@SOLUTION_WIDTH@" stroke-linecap="square"/>
+<circle id="start" cx="@START_X@" cy="@START_Y@" r="@RADIUS@" fill="@START@"><title>Старт</title></circle>
 <polygon points="@FINISH_POINTS@" fill="@FINISH@"><title>Финиш</title></polygon>
 <path d="@WALLS_D@" fill="none" stroke="@WALL@" stroke-width="@WALL_WIDTH@"
       stroke-linecap="square"/>
+<g id="distances">@NUMBERS@</g>
 </svg>
-@BUTTON@
+<div>@BUTTONS@</div>
 <script type="application/json" id="maze-data">@DATA@</script>
 </body>
 </html>
 """
 
 _BUTTON = """<button type="button" onclick="
-  const s = document.getElementById('solution');
-  const show = s.style.display === 'none';
-  s.style.display = show ? '' : 'none';
-  this.textContent = show ? 'Скрыть решение' : 'Показать решение';">@LABEL@</button>"""
+  const on = document.querySelector('svg').classList.toggle('@CLASS@');
+  this.textContent = (on ? 'Скрыть ' : 'Показать ') + '@NAME@';">@LABEL@</button>
+"""
 
 
-def render_html(maze: Maze, show_solution: bool = False) -> str:
-    """Самостоятельная страница с рисунком и данными для повторного открытия."""
+def render_html(maze: Maze, show_solution: bool = False, show_distances: bool = False) -> str:
+    """Самостоятельная страница с рисунком и данными для повторного открытия.
+
+    Решение и расстояния есть на странице всегда; параметры задают, видны ли они
+    сразу после открытия.
+    """
     scene = build_scene(maze, show_solution=True)
-    button = ""
-    if scene.solution:
-        button = _BUTTON.replace(
-            "@LABEL@", "Скрыть решение" if show_solution else "Показать решение"
-        )
+    numbers = build_scene(maze, show_distances=True).numbers
+    # Сдвиг вниз ставит цифры по центру ячейки.
+    shift = DIGIT_HEIGHT * scene.number_size / 2
+    classes = []
+    buttons = ""
+    for available, visible, css_class, name in (
+        (scene.solution, show_solution, "with-solution", "решение"),
+        (True, show_distances, "with-distances", "расстояния от финиша"),
+    ):
+        if visible:
+            classes.append(css_class)
+        if available:
+            label = ("Скрыть " if visible else "Показать ") + name
+            buttons += (
+                _BUTTON.replace("@CLASS@", css_class)
+                .replace("@NAME@", name)
+                .replace("@LABEL@", label)
+            )
     values = {
         "WIDTH": scene.width,
         "HEIGHT": scene.height,
@@ -211,14 +265,25 @@ def render_html(maze: Maze, show_solution: bool = False) -> str:
         "SOLUTION": SOLUTION_COLOR,
         "SOLUTION_WIDTH": SOLUTION_WIDTH,
         "SOLUTION_D": _svg_path(scene.solution),
-        "HIDDEN": "" if show_solution else ' style="display:none"',
+        "PALE_SOLUTION": PALE_SOLUTION_COLOR,
+        "WIDE_SOLUTION_WIDTH": WIDE_SOLUTION_WIDTH,
+        "WIDE_RADIUS": WIDE_START_RADIUS,
+        "CLASSES": " ".join(classes),
+        "NUMBER_SIZE": f"{scene.number_size:.4f}",
+        "NUMBER_COLOR": NUMBER_COLOR,
+        "NUMBERS": "".join(
+            f'<text x="{n.x:g}" y="{n.y + shift:.2f}"'
+            + (f' style="fill:{n.color}"' if n.color != NUMBER_COLOR else "")
+            + f">{n.text}</text>"
+            for n in numbers
+        ),
         "START": START_COLOR,
         "START_X": scene.start[0],
         "START_Y": scene.start[1],
         "RADIUS": MARK_RADIUS,
         "FINISH": FINISH_COLOR,
         "FINISH_POINTS": " ".join(f"{x:g},{y:g}" for x, y in scene.finish),
-        "BUTTON": button,
+        "BUTTONS": buttons,
         "DATA": json.dumps(maze.to_dict()),
     }
     return re.sub(r"@([A-Z_]+)@", lambda match: str(values[match[1]]), _HTML)
@@ -228,8 +293,10 @@ def _svg_path(segments: list[Segment]) -> str:
     return "".join(f"M{x0:g} {y0:g}L{x1:g} {y1:g}" for x0, y0, x1, y1 in segments)
 
 
-def save_html(maze: Maze, path: str | Path, show_solution: bool = False) -> None:
-    Path(path).write_text(render_html(maze, show_solution), encoding="utf-8")
+def save_html(
+    maze: Maze, path: str | Path, show_solution: bool = False, show_distances: bool = False
+) -> None:
+    Path(path).write_text(render_html(maze, show_solution, show_distances), encoding="utf-8")
 
 
 def load_html(path: str | Path) -> Maze:

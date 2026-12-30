@@ -2,7 +2,14 @@ import random
 
 import pytest
 
-from maze_maker.generator import LengthError, generate, generate_with_length, length_bounds
+from maze_maker.generator import (
+    LengthError,
+    centers,
+    generate,
+    generate_central,
+    generate_with_length,
+    length_bounds,
+)
 from maze_maker.model import Maze
 
 
@@ -78,6 +85,56 @@ def test_unreachable_length_fails_within_time_limit():
     # Из середины полосы шириной 2 нельзя обойти обе её стороны.
     with pytest.raises(LengthError, match="Не удалось"):
         generate_with_length(9, 2, 17, (4, 0), (4, 1), random.Random(1), time_limit=0.3)
+
+
+def assert_central(maze: Maze) -> None:
+    cells = maze.width * maze.height
+    assert maze.finish in centers(maze.width, maze.height)
+    assert not maze.solvable_by_wall_following()
+    assert len(maze.distances()) == cells  # все ячейки доступны
+    passages = sum(row.count(False) for row in maze.right + maze.bottom)
+    assert passages == cells  # ровно один кольцевой проход
+
+
+def test_centers():
+    assert centers(5, 5) == [(2, 2)]
+    assert centers(4, 5) == [(1, 2), (2, 2)]
+    assert len(centers(20, 20)) == 4
+
+
+@pytest.mark.parametrize("size", [(3, 4), (4, 4), (5, 5), (3, 20), (17, 10), (40, 40)])
+def test_central_maze_defeats_wall_following(size):
+    for seed in range(10):
+        assert_central(generate_central(*size, rng=random.Random(seed)))
+
+
+def test_central_maze_from_any_allowed_start():
+    for x in range(7):
+        for y in range(7):
+            if max(abs(x - 3), abs(y - 3)) >= 2:
+                maze = generate_central(7, 7, start=(x, y), rng=random.Random(x * 7 + y))
+                assert maze.start == (x, y)
+                assert_central(maze)
+
+
+@pytest.mark.parametrize("length", [18, 19, 60, 61, 150, 200])
+def test_central_maze_with_length(length):
+    maze = generate_central(20, 20, length, rng=random.Random(length))
+    assert len(maze.solve()) - 1 == length
+    assert_central(maze)
+
+
+@pytest.mark.parametrize(("size", "start"), [((3, 3), (0, 0)), ((2, 9), (0, 0)), ((9, 9), (3, 4))])
+def test_central_maze_without_room_for_ring(size, start):
+    with pytest.raises(ValueError, match="слишком близко"):
+        generate_central(*size, start=start)
+
+
+def test_central_maze_with_impossible_length():
+    with pytest.raises(LengthError, match="только чётной"):
+        generate_central(9, 9, 21)
+    with pytest.raises(LengthError, match="Не удалось"):
+        generate_central(9, 9, 78, time_limit=0.3)
 
 
 def test_length_bounds_match_brute_force():

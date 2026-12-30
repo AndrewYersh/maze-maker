@@ -1,12 +1,14 @@
 """Генерация лабиринтов, в том числе с точно заданной длиной пути.
 
-Все созданные лабиринты "идеальные": между любыми двумя ячейками есть ровно один
+Созданные лабиринты "идеальные": между любыми двумя ячейками есть ровно один
 путь. Длина пути - число шагов (переходов между соседними ячейками).
 
 Лабиринт заданной длины строится так: сначала прокладывается путь без
 самопересечений нужной длины, затем к нему подвешиваются тупиковые ветки,
 заполняющие остальные ячейки. Ветки не создают циклов, поэтому путь остаётся
 единственным и его длина точно равна заданной.
+
+Исключение - generate_central: там намеренно есть один кольцевой проход.
 """
 
 from __future__ import annotations
@@ -97,6 +99,83 @@ def generate_with_length(
     return maze
 
 
+def centers(width: int, height: int) -> list[Cell]:
+    """Центральные ячейки: одна, две или четыре в зависимости от чётности сторон."""
+    return [
+        (x, y)
+        for y in sorted({(height - 1) // 2, height // 2})
+        for x in sorted({(width - 1) // 2, width // 2})
+    ]
+
+
+def central_finishes(width: int, height: int, start: Cell) -> list[Cell]:
+    """Центральные ячейки, вокруг которых есть место для кольца, не задевающего старт."""
+    return [
+        (x, y)
+        for x, y in centers(width, height)
+        if 0 < x < width - 1
+        and 0 < y < height - 1
+        and max(abs(x - start[0]), abs(y - start[1])) >= 2
+    ]
+
+
+def generate_central(
+    width: int,
+    height: int,
+    length: int | None = None,
+    start: Cell = (0, 0),
+    rng: random.Random | None = None,
+    time_limit: float = 8.0,
+) -> Maze:
+    """Лабиринт с финишем в центре, который не пройти по правилу руки.
+
+    Если задана длина, кратчайший путь состоит ровно из length шагов.
+
+    В идеальном лабиринте все стены связаны с внешней границей, поэтому, держась
+    за стену, можно обойти всё. Здесь из такого лабиринта убирается одна стена, и
+    от границы отделяется "остров" стен, окружающий финиш. Человек, идущий вдоль
+    стены от старта, обходит только стены, связанные с границей, и к финишу не
+    попадает. Вокруг острова при этом образуется кольцевой проход.
+    """
+    rng = rng or random.Random()
+    if not Maze(width, height).contains(start):
+        raise ValueError("Старт должен быть внутри лабиринта")
+    options = central_finishes(width, height, start)
+    if not options:
+        raise ValueError(
+            "Старт слишком близко к центру или поле слишком маленькое. "
+            "Перенесите старт к краю или увеличьте размер."
+        )
+    if length is not None:
+        options = _centers_for_length(width, height, length, start, options)
+
+    deadline = time.monotonic() + time_limit
+    while True:
+        finish = rng.choice(options)
+        maze = Maze(width, height)
+        maze.start, maze.finish = start, finish
+        if length is None:
+            seed = start
+            _grow_branches(maze, [seed], rng, 1.0, closed={finish})
+            x, y = finish
+            exit_cell = rng.choice([(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)])
+            maze.set_wall(finish, exit_cell, False)
+        else:
+            path = _fixed_path(width, height, length, start, finish, rng, deadline)
+            if path is not None:
+                for a, b in zip(path, path[1:]):
+                    maze.set_wall(a, b, False)
+                _grow_branches(maze, path[:-1], rng, CORRIDOR, closed={finish})
+        if (length is None or path is not None) and _detach_island(maze, length):
+            return maze
+        if time.monotonic() > deadline:
+            detail = "" if length is None else f" с путём из {length} шагов"
+            raise LengthError(
+                f"Не удалось построить такой лабиринт{detail}. "
+                "Уменьшите длину, увеличьте размер или перенесите старт к краю."
+            )
+
+
 # --- проверки ------------------------------------------------------------
 
 
@@ -124,12 +203,104 @@ def _check_length(width: int, height: int, length: int, start: Cell, finish: Cel
         )
 
 
+def _centers_for_length(
+    width: int, height: int, length: int, start: Cell, options: list[Cell]
+) -> list[Cell]:
+    """Центральные ячейки, до которых возможен путь такой длины."""
+    suitable = []
+    for cell in options:
+        try:
+            _check_length(width, height, length, start, cell)
+        except LengthError as problem:
+            error = problem
+        else:
+            suitable.append(cell)
+    if not suitable:
+        raise error
+    return suitable
+
+
+# --- остров стен вокруг финиша -------------------------------------------
+
+
+def _detach_island(maze: Maze, length: int | None) -> bool:
+    """Убирает стену, отделяя от границы остров, внутри которого лежит финиш.
+
+    Лабиринт должен быть идеальным, а финиш - тупиком не у границы. Тогда стены
+    образуют дерево с корнем в границе, и остров - это поддерево. Возвращает False,
+    если стены, сохраняющей длину пути (и оставляющей старт вне острова), нет.
+    """
+    width, height = maze.width, maze.height
+    # Узлы дерева - углы ячеек, рёбра - стены. Обходим от границы внутрь.
+    parent: dict[Cell, Cell | None] = {
+        (x, y): None
+        for y in range(height + 1)
+        for x in range(width + 1)
+        if x in (0, width) or y in (0, height)
+    }
+    stack = list(parent)
+    while stack:
+        x, y = node = stack.pop()
+        for target in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            # Новые узлы лежат строго внутри поля, а все граничные уже есть в parent.
+            if not (0 < target[0] < width and 0 < target[1] < height):
+                continue
+            if target not in parent and maze.has_wall(*_cells_beside(node, target)):
+                parent[target] = node
+                stack.append(target)
+
+    def chain(node: Cell) -> list[Cell]:
+        nodes = []
+        while parent[node] is not None:
+            nodes.append(node)
+            node = parent[node]
+        return nodes
+
+    def corners(cell: Cell) -> list[Cell]:
+        x, y = cell
+        return [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+
+    outside = {node for corner in corners(maze.start) for node in chain(corner)}
+    first, *others = (chain(corner) for corner in corners(maze.finish))
+    roots = [n for n in first if n not in outside and all(n in other for other in others)]
+
+    to_finish = maze.distances()
+    from_start = maze.distances(maze.start)
+    current = to_finish[maze.start]
+    best = None
+    for node in roots:  # от финиша к границе: последние острова самые большие
+        a, b = _cells_beside(node, parent[node])
+        shortest = min(
+            current, from_start[a] + 1 + to_finish[b], from_start[b] + 1 + to_finish[a]
+        )
+        if (length is None or shortest == length) and (best is None or shortest >= best[0]):
+            best = shortest, a, b
+    if best is None:
+        return False
+    maze.set_wall(best[1], best[2], False)
+    return True
+
+
+def _cells_beside(a: Cell, b: Cell) -> tuple[Cell, Cell]:
+    """Две ячейки по сторонам стены между соседними узлами a и b."""
+    x, y = min(a, b)
+    if a[0] == b[0]:
+        return (x - 1, y), (x, y)
+    return (x, y - 1), (x, y)
+
+
 # --- ветки ---------------------------------------------------------------
 
 
-def _grow_branches(maze: Maze, seeds: list[Cell], rng: random.Random, corridor: float) -> None:
-    """Присоединяет к seeds все остальные ячейки, не создавая циклов."""
-    visited = set(seeds)
+def _grow_branches(
+    maze: Maze,
+    seeds: list[Cell],
+    rng: random.Random,
+    corridor: float,
+    closed: set[Cell] | None = None,
+) -> None:
+    """Присоединяет к seeds все остальные ячейки, кроме closed, не создавая циклов."""
+    visited = set(seeds) | (closed or set())
     active = list(seeds)
     rng.shuffle(active)
     while active:

@@ -1,3 +1,3 @@
-from .app import main
+from maze_maker.app import main
 
 main()
