@@ -44,7 +44,7 @@ MODES = {
     "classic": "Micromouse 16×16",
     "half": "Micromouse до 32×32",
 }
-DEFAULT_SIDE = {"": 20, "small": 8, "classic": 16, "half": 32}
+DEFAULT_SIDE = {"": 20, "small": 11, "classic": 16, "half": 32}
 FORMATS = {"PNG": "Картинка PNG", "PDF": "Документ PDF", "JPG": "Картинка JPG"}
 
 Wall = tuple[Cell, Cell]

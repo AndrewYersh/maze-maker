@@ -101,14 +101,14 @@ def test_generate_with_size_and_length(app):
 @pytest.mark.parametrize("rules", ["small", "classic", "half"])
 def test_micromouse_mode(app, rules):
     choose_mode(app, rules)
-    size = {"small": 8, "classic": 16, "half": 32}[rules]
+    size = {"small": 11, "classic": 16, "half": 32}[rules]
     assert app.goal_frame.winfo_manager() == ("" if rules == "classic" else "pack")
     app.generate()
     wait(app)
     maze = app.maze
     assert (maze.width, maze.height, maze.rules) == (size, size, rules)
     if rules == "small":
-        assert (maze.finish, maze.finish_size) == ((4, 3), (1, 1))
+        assert (maze.finish, maze.finish_size) == ((5, 5), (1, 1))
     else:
         assert (maze.finish, maze.finish_size) == ((size // 2 - 1, size // 2 - 1), (2, 2))
     assert "соблюдены" in app.rules_label["text"]
