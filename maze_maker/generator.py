@@ -8,15 +8,18 @@
 заполняющие остальные ячейки. Ветки не создают циклов, поэтому путь остаётся
 единственным и его длина точно равна заданной.
 
-Исключение - generate_central: там намеренно есть один кольцевой проход.
+Исключение - лабиринты, которые нельзя пройти по правилу руки: в них намеренно есть
+один кольцевой проход.
 """
 
 from __future__ import annotations
 
 import random
 import time
+from collections import deque
+from dataclasses import dataclass
 
-from .model import Cell, Maze
+from .model import Cell, Maze, rectangle
 
 # Как часто ветка продолжается от последней ячейки, а не от случайной.
 # 1.0 - длинные извилистые коридоры, меньше - больше коротких тупиков.
@@ -53,10 +56,15 @@ def length_bounds(width: int, height: int, start: Cell, finish: Cell) -> tuple[i
     shortest = _distance(start, finish)
     light = (width * height + 1) // 2  # ячейки с чётной суммой координат
     dark = width * height // 2
-    if shortest % 2:
-        return shortest, 2 * min(light, dark) - 1
     same, other = (light, dark) if sum(start) % 2 == 0 else (dark, light)
-    return shortest, 2 * min(same - 1, other)
+    return shortest, _longest(shortest, same, other)
+
+
+def _longest(shortest: int, same: int, other: int) -> int:
+    """Верхняя граница длины; same - число ячеек того же цвета, что и начало пути."""
+    if shortest % 2:
+        return 2 * min(same, other) - 1
+    return 2 * min(same - 1, other)
 
 
 def generate_with_length(
@@ -176,6 +184,144 @@ def generate_central(
             )
 
 
+# --- micromouse ------------------------------------------------------------
+
+
+@dataclass
+class Entrance:
+    """Возможный вход в финиш и границы длины пути через него."""
+
+    outside: Cell
+    inside: Cell
+    low: int
+    high: int
+
+    def allows(self, length: int) -> bool:
+        return self.low <= length <= self.high and (length - self.low) % 2 == 0
+
+
+def micromouse_entrances(
+    width: int, height: int, finish: Cell, finish_size: tuple[int, int]
+) -> list[Entrance]:
+    """Возможные входы в финиш для старта в левом нижнем углу с выходом вверх.
+
+    Если по правилам такое поле построить нельзя - ValueError с объяснением.
+    """
+    Maze(width, height)  # проверяет размер
+    start, first = (0, height - 1), (0, height - 2)
+    goal = set(rectangle(finish, finish_size))
+    if min(finish_size) < 1 or not all(0 <= x < width and 0 <= y < height for x, y in goal):
+        raise ValueError("Финиш выходит за границы поля.")
+    if start in goal or first in goal:
+        raise ValueError("Финиш накрывает старт или выход из него.")
+    # Кратчайшие расстояния по пустому полю в обход финиша.
+    walls = goal | {start}
+    steps = {first: 0}
+    queue = deque([first])
+    while queue:
+        x, y = queue.popleft()
+        for cell in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            inside = 0 <= cell[0] < width and 0 <= cell[1] < height
+            if inside and cell not in steps and cell not in walls:
+                steps[cell] = steps[x, y] + 1
+                queue.append(cell)
+    if len(steps) != width * height - len(walls):
+        raise ValueError("Финиш делит поле на несвязанные части.")
+    colours = [0, 0]
+    for x, y in steps:
+        colours[(x + y) % 2] += 1
+    colour = sum(first) % 2
+    result = []
+    for x, y in goal:
+        for cell in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if cell in steps and cell != first:
+                # Ещё два шага: со старта и в сам финиш.
+                low = steps[cell] + 2
+                high = _longest(steps[cell], colours[colour], colours[1 - colour]) + 2
+                result.append(Entrance(cell, (x, y), low, high))
+    if not result:
+        raise ValueError("В финиш неоткуда войти: увеличьте поле или уменьшите финиш.")
+    return result
+
+
+def generate_micromouse(
+    width: int = 16,
+    height: int = 16,
+    finish: Cell = (7, 7),
+    finish_size: tuple[int, int] = (2, 2),
+    length: int | None = None,
+    defeat_hand: bool = True,
+    rules: str = "classic",
+    rng: random.Random | None = None,
+    time_limit: float = 8.0,
+) -> Maze:
+    """Лабиринт по правилам micromouse.
+
+    Старт в левом нижнем углу, у него три стены и выход вверх. Финиш - открытая
+    область с одним входом. Каждый столбик вне финиша касается хотя бы одной стены:
+    стены идеального лабиринта образуют связное дерево, проходящее через все столбики.
+
+    length - число шагов от старта до первой ячейки финиша. С defeat_hand до финиша
+    нельзя дойти по правилу правой или левой руки.
+    """
+    rng = rng or random.Random()
+    entrances = micromouse_entrances(width, height, finish, finish_size)
+    start, first = (0, height - 1), (0, height - 2)
+    if defeat_hand:
+        (x, y), (w, h) = finish, finish_size
+        if x < 1 or y < 1 or x + w >= width or y + h >= height:
+            raise ValueError(
+                "Финиш касается внешней стены, поэтому правило руки всегда к нему приводит. "
+                "Отодвиньте финиш или снимите флажок."
+            )
+        if start in rectangle((x - 1, y - 1), (w + 2, h + 2)):
+            raise ValueError("Финиш слишком близко к старту, кольцевой проход не помещается.")
+    if length is not None:
+        suitable = [entrance for entrance in entrances if entrance.allows(length)]
+        if not suitable:
+            low = min(entrance.low for entrance in entrances)
+            high = max(entrance.high for entrance in entrances)
+            if low <= length <= high:
+                raise LengthError(f"Для этого финиша подойдёт {length - 1} или {length + 1}.")
+            raise LengthError(f"Для этого поля длина может быть от {low} до {high}.")
+        entrances = suitable
+
+    deadline = time.monotonic() + time_limit
+    while True:
+        entrance = rng.choice(entrances)
+        maze = Maze(width, height)
+        maze.start, maze.finish, maze.finish_size = start, finish, finish_size
+        maze.rules = rules
+        closed = {start, *maze.goal_cells()}
+        path: list[Cell] | None = [first]
+        if length is not None:
+            path = _fixed_path(
+                width,
+                height,
+                length - 2,
+                first,
+                entrance.outside,
+                rng,
+                min(deadline, time.monotonic() + time_limit / 3),  # хватит и на другие входы
+                closed,
+            )
+        if path is not None:
+            for a, b in zip(path, path[1:]):
+                maze.set_wall(a, b, False)
+            _grow_branches(maze, path, rng, 1.0 if length is None else CORRIDOR, closed)
+            maze.set_wall(start, first, False)
+            maze.set_wall(entrance.outside, entrance.inside, False)
+            maze.open_goal()
+            if not defeat_hand or _detach_island(maze, length):
+                return maze
+        if time.monotonic() > deadline:
+            detail = "" if length is None else f" с путём из {length} шагов"
+            raise LengthError(
+                f"Не удалось построить такой лабиринт{detail}. "
+                "Уменьшите длину или измените финиш."
+            )
+
+
 # --- проверки ------------------------------------------------------------
 
 
@@ -226,7 +372,7 @@ def _centers_for_length(
 def _detach_island(maze: Maze, length: int | None) -> bool:
     """Убирает стену, отделяя от границы остров, внутри которого лежит финиш.
 
-    Лабиринт должен быть идеальным, а финиш - тупиком не у границы. Тогда стены
+    Лабиринт должен быть идеальным, а финиш - областью с одним входом не у границы. Тогда стены
     образуют дерево с корнем в границе, и остров - это поддерево. Возвращает False,
     если стены, сохраняющей длину пути (и оставляющей старт вне острова), нет.
     """
@@ -261,7 +407,15 @@ def _detach_island(maze: Maze, length: int | None) -> bool:
         return [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
 
     outside = {node for corner in corners(maze.start) for node in chain(corner)}
-    first, *others = (chain(corner) for corner in corners(maze.finish))
+    # Все столбики по краю финиша должны остаться на острове.
+    x, y = maze.finish
+    w, h = maze.finish_size
+    rim = [
+        node
+        for node in rectangle(maze.finish, (w + 1, h + 1))
+        if node[0] in (x, x + w) or node[1] in (y, y + h)
+    ]
+    first, *others = map(chain, rim)
     roots = [n for n in first if n not in outside and all(n in other for other in others)]
 
     to_finish = maze.distances()
@@ -332,30 +486,60 @@ def _fixed_path(
     finish: Cell,
     rng: random.Random,
     deadline: float,
+    closed: set[Cell] | None = None,
 ) -> list[Cell] | None:
-    """Путь ровно из length шагов или None, если за отведённое время не нашёлся."""
+    """Путь ровно из length шагов в обход closed.
+
+    None, если за отведённое время не нашёлся.
+    """
+    closed = closed or set()
     while True:
-        path = _initial_path(width, height, length, start, finish, rng)
-        result = _stretch(width, height, path, length, rng, deadline)
+        path = _initial_path(width, height, length, start, finish, rng, closed)
+        result = _stretch(width, height, path, length, rng, deadline, closed)
         if result is not None or time.monotonic() > deadline:
             return result
 
 
 def _initial_path(
-    width: int, height: int, length: int, start: Cell, finish: Cell, rng: random.Random
+    width: int,
+    height: int,
+    length: int,
+    start: Cell,
+    finish: Cell,
+    rng: random.Random,
+    closed: set[Cell],
 ) -> list[Cell]:
     """Самый длинный из нескольких случайных путей, не превышающих length."""
-    dx, dy = finish[0] - start[0], finish[1] - start[1]
-    steps = [(1 if dx > 0 else -1, 0)] * abs(dx) + [(0, 1 if dy > 0 else -1)] * abs(dy)
-    rng.shuffle(steps)
-    best = [start]
-    for sx, sy in steps:
-        best.append((best[-1][0] + sx, best[-1][1] + sy))
+    best = _shortest_path(width, height, start, finish, rng, closed)
     for _ in range(8):
-        path = generate(width, height, start, finish, rng).solve()
+        maze = Maze(width, height)
+        maze.start, maze.finish = start, finish
+        _grow_branches(maze, [start], rng, 1.0, closed)
+        path = maze.solve()
         if path is not None and len(best) < len(path) <= length + 1:
             best = path
     return best
+
+
+def _shortest_path(
+    width: int, height: int, start: Cell, finish: Cell, rng: random.Random, closed: set[Cell]
+) -> list[Cell]:
+    """Случайный кратчайший путь по полю без стен в обход closed."""
+    steps = {finish: 0}
+    queue = deque([finish])
+    while start not in steps:
+        x, y = queue.popleft()
+        for cell in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            inside = 0 <= cell[0] < width and 0 <= cell[1] < height
+            if inside and cell not in steps and cell not in closed:
+                steps[cell] = steps[x, y] + 1
+                queue.append(cell)
+    path = [start]
+    while path[-1] != finish:
+        x, y = path[-1]
+        around = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+        path.append(rng.choice([c for c in around if steps.get(c) == steps[x, y] - 1]))
+    return path
 
 
 def _stretch(
@@ -365,6 +549,7 @@ def _stretch(
     length: int,
     rng: random.Random,
     deadline: float,
+    closed: set[Cell],
 ) -> list[Cell] | None:
     """Удлиняет путь до length шагов локальными перестройками (алгоритм BFACF).
 
@@ -383,7 +568,8 @@ def _stretch(
     before = after[:]
     for y in range(height):
         for x in range(width):
-            after[(y + 1) * stride + x + 1] = free
+            if (x, y) not in closed:
+                after[(y + 1) * stride + x + 1] = free
     cells = [(y + 1) * stride + x + 1 for x, y in path]
     for a, b in zip([end] + cells, cells + [end]):
         if a != end:
@@ -494,8 +680,8 @@ def _free_path(
             if not options:
                 continue
             finish = rng.choice(options)
-            path = _initial_path(width, height, length, start, finish, rng)
-            result = _stretch(width, height, path, length, rng, soft_deadline)
+            path = _initial_path(width, height, length, start, finish, rng, set())
+            result = _stretch(width, height, path, length, rng, soft_deadline, set())
             if result is not None:
                 return result
     tour = _full_tour(width, height, rng, min(deadline, time.monotonic() + 2.0))

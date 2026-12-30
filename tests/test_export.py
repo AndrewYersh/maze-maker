@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from maze_maker.export import export, load_html, render_html, render_image, render_pdf, save_html
-from maze_maker.generator import generate
+from maze_maker.generator import generate, generate_micromouse
 from maze_maker.model import Maze
 
 
@@ -77,6 +77,31 @@ def test_foreign_html_is_rejected(tmp_path, text):
         load_html(path)
 
 
+def test_deeply_nested_data_is_rejected(tmp_path):
+    path = tmp_path / "x.html"
+    data = "[" * 200_000
+    path.write_text(f'<script type="application/json" id="maze-data">{data}</script>', "utf-8")
+    with pytest.raises(ValueError):
+        load_html(path)
+
+
+def test_micromouse_round_trip_and_drawing(tmp_path):
+    maze = generate_micromouse(rng=random.Random(1))
+    save_html(maze, tmp_path / "m.html")
+    loaded = load_html(tmp_path / "m.html")
+    assert loaded == maze
+    assert (loaded.rules, loaded.finish_size) == ("classic", (2, 2))
+    image = render_image(maze)
+    for x, y in maze.goal_cells():
+        assert image.getpixel((x * 40 + 40, y * 40 + 40)) == (0xD6, 0x45, 0x45)
+    texts = re.findall(rb"\((\d+)\) Tj", render_pdf(maze, show_distances=True))
+    assert texts.count(b"0") == 4
+
+
+def test_file_of_plain_maze_keeps_old_version(maze):
+    assert maze.to_dict()["version"] == 1
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -86,7 +111,10 @@ def test_foreign_html_is_rejected(tmp_path, text):
         ("bottom", None),
         ("start", [50, 0]),
         ("start", [11, 7]),  # совпадает с финишем
-        ("version", 2),
+        ("version", 3),
+        ("finish_size", [2, 2]),  # выходит за край
+        ("finish_size", [0, 1]),
+        ("rules", "unknown"),
     ],
 )
 def test_damaged_data_is_rejected(maze, key, value):

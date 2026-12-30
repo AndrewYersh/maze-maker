@@ -54,7 +54,7 @@ class Scene:
     solution_color: str
     start: tuple[float, float]  # центр круга
     start_radius: float
-    finish: list[tuple[float, float]]  # вершины ромба
+    finish: list[tuple[float, float]]  # вершины ромба или прямоугольной области
     numbers: list[Number]
     number_size: float  # размер шрифта
 
@@ -63,8 +63,6 @@ def build_scene(
     maze: Maze, show_solution: bool = False, show_distances: bool = False
 ) -> Scene:
     path = maze.solve() if show_solution else None
-    x, y = maze.finish[0] + 0.5, maze.finish[1] + 0.5
-    r = MARK_RADIUS * 1.2
     return Scene(
         width=maze.width,
         height=maze.height,
@@ -74,10 +72,18 @@ def build_scene(
         solution_color=PALE_SOLUTION_COLOR if show_distances else SOLUTION_COLOR,
         start=(maze.start[0] + 0.5, maze.start[1] + 0.5),
         start_radius=WIDE_START_RADIUS if show_distances else MARK_RADIUS,
-        finish=[(x, y - r), (x + r, y), (x, y + r), (x - r, y)],
+        finish=_finish_shape(maze),
         numbers=_numbers(maze) if show_distances else [],
         number_size=number_size(maze),
     )
+
+
+def _finish_shape(maze: Maze) -> list[tuple[float, float]]:
+    (x, y), (w, h) = maze.finish, maze.finish_size
+    if (w, h) != (1, 1):
+        return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    x, y, r = x + 0.5, y + 0.5, MARK_RADIUS * 1.2
+    return [(x, y - r), (x + r, y), (x, y + r), (x - r, y)]
 
 
 def number_size(maze: Maze) -> float:
@@ -87,7 +93,7 @@ def number_size(maze: Maze) -> float:
 
 
 def _numbers(maze: Maze) -> list[Number]:
-    marks = (maze.start, maze.finish)
+    marks = {maze.start, *maze.goal_cells()}
     return [
         Number(x + 0.5, y + 0.5, str(d), MARK_NUMBER_COLOR if (x, y) in marks else NUMBER_COLOR)
         for (x, y), d in maze.distances().items()

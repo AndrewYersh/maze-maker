@@ -8,7 +8,7 @@ import pytest
 
 from maze_maker import app as app_module
 from maze_maker.app import App, wall_at
-from maze_maker.export import load_html, render_pdf
+from maze_maker.export import load_html, render_pdf, save_html
 from maze_maker.model import Maze
 
 
@@ -29,6 +29,12 @@ def app():
 def press(app, x, y, event="<Button-1>"):
     sx, sy = app._to_screen(x, y)
     app.canvas.event_generate(event, x=round(sx), y=round(sy))
+    app.root.update()
+
+
+def choose_mode(app, rules):
+    app.mode.set(app_module.MODES[rules])
+    app._on_mode_change()
     app.root.update()
 
 
@@ -88,8 +94,120 @@ def test_generate_with_size_and_length(app):
     wait(app)
     assert (app.maze.width, app.maze.height) == (15, 12)
     assert len(app.maze.solve()) - 1 == 77
-    assert "шагов: 77\n" in app.status.get()
+    assert "путь: 77." in app.status.get()
     assert app.status.get().endswith("приводит к финишу")
+
+
+@pytest.mark.parametrize("rules", ["classic", "half"])
+def test_micromouse_mode(app, rules):
+    choose_mode(app, rules)
+    size = {"classic": 16, "half": 32}[rules]
+    assert app.goal_frame.winfo_manager() == ("pack" if rules == "half" else "")
+    app.generate()
+    wait(app)
+    maze = app.maze
+    assert (maze.width, maze.height, maze.rules) == (size, size, rules)
+    assert (maze.finish, maze.finish_size) == ((size // 2 - 1, size // 2 - 1), (2, 2))
+    assert "соблюдены" in app.rules_label["text"]
+    assert "не работает" in app.status.get()
+
+    # Лишний выход со старта сразу виден как нарушение, отмена его убирает.
+    press(app, 1, size - 0.5)
+    press(app, 1, size - 0.5, "<ButtonRelease-1>")
+    assert "нарушены" in app.rules_label["text"] and "три стены" in app.rules_label["text"]
+    app.undo()
+    assert "соблюдены" in app.rules_label["text"]
+    app.undo()  # к обычному лабиринту: режим и размер на панели возвращаются
+    assert app.rules == "" and app.width_var.get() == "20"
+    assert app.rules_label.winfo_manager() == ""
+
+
+def test_half_mode_goal_fields(app):
+    choose_mode(app, "half")
+    app.width_var.set("16")
+    app.height_var.set("12")
+    values = [var.get() for var in app.goal_vars.values()]
+    assert values == ["7", "5", "2", "2"]  # финиш остаётся в середине
+    for name, value in (("x", "10"), ("y", "1"), ("width", "3"), ("height", "4")):
+        app.goal_vars[name].set(value)
+    app.use_length.set(True)
+    app.length_var.set("40")
+    app.generate()
+    wait(app)
+    assert app.maze.finish == (10, 12 - 1 - 4)
+    assert app.maze.finish_size == (3, 4)
+    assert len(app.maze.solve()) - 1 == 40
+    app.goal_vars["x"].set("15")
+    assert "границы" in app.length_hint.get()
+
+
+def test_undo_after_open_does_not_bring_other_maze(app, monkeypatch, tmp_path):
+    save_html(Maze(6, 6), tmp_path / "six.html")
+    app.history.replace(Maze(8, 8))
+    app.history.mark_saved()
+    monkeypatch.setattr(
+        app_module.filedialog, "askopenfilename", lambda **k: str(tmp_path / "six.html")
+    )
+    app.open()
+    app.undo()
+    app.save()
+    assert app.maze.width == 6
+    assert load_html(tmp_path / "six.html").width == 6
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_save_as_adds_html_suffix(app, monkeypatch, tmp_path, answer):
+    monkeypatch.setattr(
+        app_module.filedialog, "asksaveasfilename", lambda **k: str(tmp_path / "x.png")
+    )
+    monkeypatch.setattr(app_module.messagebox, "askyesno", lambda *a, **k: answer)
+    assert app.save_as()  # файла ещё нет, вопрос не нужен
+    assert [p.name for p in tmp_path.iterdir()] == ["x.png.html"]
+    app.history.replace(Maze(4, 4))
+    assert app.save_as() == answer  # файл уже есть, нужно согласие
+    assert (load_html(tmp_path / "x.png.html").width == 4) == answer
+
+
+def test_export_format_defines_suffix(app, monkeypatch, tmp_path):
+    options = {}
+
+    def ask(**kwargs):
+        options.update(kwargs)
+        return str(tmp_path / "maze")  # окно могло не дописать расширение
+
+    monkeypatch.setattr(app_module.filedialog, "asksaveasfilename", ask)
+    app.export()
+    app.export_dialog.format.set("PDF")
+    app.export_dialog.accept()
+    assert (tmp_path / "maze.pdf").read_bytes().startswith(b"%PDF")
+    assert options["defaultextension"] == ".pdf"
+
+
+def test_shortcuts_do_nothing_while_export_dialog_is_open(app):
+    app.history.replace(Maze(7, 7))
+    app.export()
+    key = SimpleNamespace(keycode=ord("Z"), keysym="z")
+    app._on_shortcut(key)
+    assert app.maze.width == 7
+    app.export_dialog.destroy()
+    app._on_shortcut(key)
+    assert app.maze.width == 20
+
+
+def test_internal_error_is_shown_once(app, monkeypatch):
+    shown = []
+
+    def show(title, text, **kwargs):
+        shown.append(text)
+        app.show_error(ValueError, ValueError("ещё одна"), None)  # пока окно открыто
+
+    monkeypatch.setattr(app_module.messagebox, "showerror", show)
+    app.root.report_callback_exception = app.show_error
+    app.root.after(1, lambda: 1 / 0)
+    deadline = time.monotonic() + 2
+    while not shown and time.monotonic() < deadline:
+        app.root.update()
+    assert len(shown) == 1 and "ZeroDivisionError" in shown[0]
 
 
 def test_generate_central_maze(app):
@@ -101,7 +219,7 @@ def test_generate_central_maze(app):
     app.generate()
     wait(app)
     assert app.maze.finish in {(9, 9), (9, 10), (10, 9), (10, 10)}
-    assert "шагов: 81\nПравило руки: не работает" in app.status.get()
+    assert "путь: 81. Правило руки: не работает" in app.status.get()
 
 
 @pytest.mark.parametrize(("width", "length"), [("abc", "10"), ("500", "10"), ("20", "x"), ("20", "41")])
@@ -139,17 +257,20 @@ def test_save_open_and_export(app, monkeypatch, tmp_path):
 
 def test_export_dialog_options(app, monkeypatch, tmp_path):
     path = tmp_path / "m.pdf"
+    monkeypatch.setattr(app_module.messagebox, "askyesno", lambda *a, **k: True)
     monkeypatch.setattr(app_module.filedialog, "asksaveasfilename", lambda **k: str(path))
     app.export()
     dialog = app.export_dialog
     assert not dialog.solution.get() and not dialog.distances.get()
     dialog.distances.set(True)
+    dialog.format.set("PDF")
     dialog.accept()
     assert path.read_bytes() == render_pdf(app.maze, show_distances=True)
 
     app.show_solution.set(True)
     app.show_distances.set(True)
     app.export()  # параметры берутся с экрана
+    app.export_dialog.format.set("PDF")
     app.export_dialog.accept()
     assert path.read_bytes() == render_pdf(app.maze, True, True)
 
@@ -178,7 +299,7 @@ def test_hover_shows_distance(app):
     assert app.cell_info.get() == f"Столбец 4, строка 3: до финиша {distance}"
     app.history.replace(Maze(100, 100, walls=False))
     app.refresh()
-    assert "слишком мелкие" in app.cell_info.get()
+    assert "не помещаются" in app.cell_info.get()
 
 
 def test_help_tab(app):

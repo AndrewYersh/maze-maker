@@ -8,6 +8,16 @@ Cell = tuple[int, int]  # (столбец, строка), отсчёт с нул
 
 MIN_SIZE = 2
 MAX_SIZE = 100
+RULES = ("", "classic", "half")
+
+
+def rectangle(corner: Cell, size: tuple[int, int]) -> list[Cell]:
+    """Ячейки прямоугольника с левой верхней ячейкой corner."""
+    return [
+        (x, y)
+        for y in range(corner[1], corner[1] + size[1])
+        for x in range(corner[0], corner[0] + size[0])
+    ]
 
 
 class Maze:
@@ -15,6 +25,10 @@ class Maze:
 
     Хранятся только внутренние стены: ``right[y][x]`` - стена справа от ячейки,
     ``bottom[y][x]`` - стена под ней. Внешняя граница всегда закрыта.
+
+    Финиш - прямоугольник ``finish_size`` (ширина, высота) с левой верхней ячейкой
+    ``finish``; обычно это одна ячейка. ``rules`` - правила, по которым лабиринт
+    создан и проверяется (см. rules.py), пустая строка - без правил.
     """
 
     def __init__(self, width: int, height: int, walls: bool = True):
@@ -27,6 +41,8 @@ class Maze:
         self.bottom = [[walls] * width for _ in range(height - 1)]
         self.start: Cell = (0, 0)
         self.finish: Cell = (width - 1, height - 1)
+        self.finish_size = (1, 1)
+        self.rules = ""
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Maze) and self.to_dict() == other.to_dict()
@@ -38,6 +54,7 @@ class Maze:
         clone.right = [row[:] for row in self.right]
         clone.bottom = [row[:] for row in self.bottom]
         clone.start, clone.finish = self.start, self.finish
+        clone.finish_size, clone.rules = self.finish_size, self.rules
         return clone
 
     def contains(self, cell: Cell) -> bool:
@@ -66,18 +83,54 @@ class Maze:
     # --- старт и финиш ---------------------------------------------------
 
     def set_start(self, cell: Cell) -> None:
-        """Переносит старт. Если там был финиш, они меняются местами."""
+        """Переносит старт. Если там был финиш из одной ячейки, они меняются местами."""
         self._check_cell(cell)
-        if cell == self.finish:
+        if cell in self.goal_cells():
+            if self.finish_size != (1, 1):
+                raise ValueError("Старт не может быть внутри финиша.")
             self.finish = self.start
         self.start = cell
 
     def set_finish(self, cell: Cell) -> None:
-        """Переносит финиш. Если там был старт, они меняются местами."""
+        """Переносит финиш. Если там был старт, они меняются местами.
+
+        Область из нескольких ячеек ставится так, чтобы cell была у её середины, не
+        выходит за поле, а стены внутри неё убираются.
+        """
         self._check_cell(cell)
-        if cell == self.start:
-            self.start = self.finish
-        self.finish = cell
+        if self.finish_size == (1, 1):
+            if cell == self.start:
+                self.start = self.finish
+            self.finish = cell
+            return
+        (x, y), (w, h) = cell, self.finish_size
+        corner = (
+            min(max(x - (w - 1) // 2, 0), self.width - w),
+            min(max(y - (h - 1) // 2, 0), self.height - h),
+        )
+        if self.start in rectangle(corner, self.finish_size):
+            raise ValueError("Финиш не может накрывать старт.")
+        self.finish = corner
+        self.open_goal()
+
+    def goal_cells(self) -> list[Cell]:
+        return rectangle(self.finish, self.finish_size)
+
+    def open_goal(self) -> None:
+        """Убирает все стены внутри финиша."""
+        for a, b in self.goal_inner_walls():
+            self.set_wall(a, b, False)
+
+    def goal_inner_walls(self) -> list[tuple[Cell, Cell]]:
+        """Места стен между ячейками финиша."""
+        cells = self.goal_cells()
+        inside = set(cells)
+        return [
+            ((x, y), other)
+            for x, y in cells
+            for other in ((x + 1, y), (x, y + 1))
+            if other in inside
+        ]
 
     def _check_cell(self, cell: Cell) -> None:
         if not self.contains(cell):
@@ -101,9 +154,9 @@ class Maze:
 
     def distances(self, origin: Cell | None = None) -> dict[Cell, int]:
         """Число шагов от origin (по умолчанию от финиша) до каждой доступной ячейки."""
-        origin = origin or self.finish
-        found = {origin: 0}
-        queue = deque([origin])
+        origins = [origin] if origin else self.goal_cells()
+        found = dict.fromkeys(origins, 0)
+        queue = deque(origins)
         while queue:
             cell = queue.popleft()
             for neighbour in self.open_neighbours(cell):
@@ -113,12 +166,12 @@ class Maze:
         return found
 
     def solve(self) -> list[Cell] | None:
-        """Кратчайший путь от старта до финиша или None, если пути нет."""
+        """Кратчайший путь от старта до первой ячейки финиша или None, если пути нет."""
         distances = self.distances()
         if self.start not in distances:
             return None
         path = [self.start]
-        while path[-1] != self.finish:
+        while distances[path[-1]]:
             path.append(min(self.open_neighbours(path[-1]), key=distances.__getitem__))
         return path
 
@@ -128,13 +181,14 @@ class Maze:
         Проверяются обе руки и все направления, в которых можно встать на старте.
         """
         directions = ((1, 0), (0, 1), (-1, 0), (0, -1))  # по часовой стрелке
+        goal = set(self.goal_cells())
         for hand in (1, -1):  # правая, левая
             seen = set()
             for heading in range(4):
                 cell = self.start
                 # Движение обратимо, поэтому повтор состояния означает хождение по кругу.
                 while (cell, heading) not in seen:
-                    if cell == self.finish:
+                    if cell in goal:
                         return True
                     seen.add((cell, heading))
                     exits = self.open_neighbours(cell)
@@ -154,7 +208,7 @@ class Maze:
         def pack(rows: list[list[bool]]) -> list[str]:
             return ["".join("1" if wall else "0" for wall in row) for row in rows]
 
-        return {
+        data = {
             "version": 1,
             "width": self.width,
             "height": self.height,
@@ -163,6 +217,10 @@ class Maze:
             "right": pack(self.right),
             "bottom": pack(self.bottom),
         }
+        if self.finish_size != (1, 1) or self.rules:
+            # Прежние версии программы не поймут такой файл, поэтому номер другой.
+            data |= {"version": 2, "finish_size": list(self.finish_size), "rules": self.rules}
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> Maze:
@@ -176,7 +234,7 @@ class Maze:
                     raise ValueError("Неверное описание стен")
             return [[char == "1" for char in row] for row in rows]
 
-        def cell(value: object) -> Cell:
+        def pair(value: object) -> tuple[int, int]:
             if (
                 not isinstance(value, list)
                 or len(value) != 2
@@ -185,7 +243,7 @@ class Maze:
                 raise ValueError("Неверные координаты ячейки")
             return value[0], value[1]
 
-        if not isinstance(data, dict) or data.get("version") != 1:
+        if not isinstance(data, dict) or data.get("version") not in (1, 2):
             raise ValueError("Неизвестный формат лабиринта")
         width, height = data.get("width"), data.get("height")
         if type(width) is not int or type(height) is not int:
@@ -193,10 +251,17 @@ class Maze:
         maze = cls(width, height)
         maze.right = unpack(data.get("right"), height, width - 1)
         maze.bottom = unpack(data.get("bottom"), height - 1, width)
-        start, finish = cell(data.get("start")), cell(data.get("finish"))
-        maze._check_cell(start)
-        maze._check_cell(finish)
-        if start == finish:
+        maze.start, maze.finish = pair(data.get("start")), pair(data.get("finish"))
+        maze.finish_size = pair(data.get("finish_size", [1, 1]))
+        maze.rules = data.get("rules", "")
+        if maze.rules not in RULES:
+            raise ValueError("Неизвестные правила лабиринта")
+        (x, y), (w, h) = maze.finish, maze.finish_size
+        if w < 1 or h < 1:
+            raise ValueError("Неверный размер финиша")
+        maze._check_cell(maze.start)
+        maze._check_cell(maze.finish)
+        maze._check_cell((x + w - 1, y + h - 1))
+        if maze.start in maze.goal_cells():
             raise ValueError("Старт и финиш совпадают")
-        maze.start, maze.finish = start, finish
         return maze

@@ -37,6 +37,17 @@ class History:
         self.checkpoint()
         self.maze = maze
 
+    def reset(self, maze: Maze) -> None:
+        """Начинает с нового сохранённого лабиринта, например открытого из файла.
+
+        Прежняя история забывается: иначе отмена вернула бы другой лабиринт, и
+        сохранение записало бы его в открытый файл.
+        """
+        self.maze = maze
+        self._undo.clear()
+        self._redo.clear()
+        self.mark_saved()
+
     def undo(self) -> bool:
         return self._step(self._undo, self._redo)
 

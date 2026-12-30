@@ -68,6 +68,31 @@ def test_start_and_finish_swap_instead_of_overlapping():
     assert (maze.start, maze.finish) == ((0, 0), (2, 2))
 
 
+def test_goal_area():
+    maze = Maze(6, 6)
+    maze.finish, maze.finish_size = (2, 2), (2, 2)
+    maze.set_finish((5, 5))  # не выходит за поле и открывается внутри
+    assert maze.goal_cells() == [(4, 4), (5, 4), (4, 5), (5, 5)]
+    assert not any(maze.has_wall(a, b) for a, b in maze.goal_inner_walls())
+    with pytest.raises(ValueError):
+        maze.set_start((5, 5))
+    with pytest.raises(ValueError):
+        maze.set_finish((0, 0))
+    assert (maze.start, maze.finish) == ((0, 0), (4, 4))
+    maze = Maze(6, 6, walls=False)
+    maze.finish, maze.finish_size = (2, 2), (2, 2)
+    assert maze.distances()[(3, 3)] == 0
+    assert len(maze.solve()) - 1 == 4  # до ближайшей ячейки финиша
+
+
+def test_reset_forgets_history():
+    history = History(Maze(3, 3))
+    history.replace(Maze(4, 4))
+    history.reset(Maze(5, 5))
+    assert not history.modified
+    assert not history.undo() and not history.redo()
+
+
 def test_undo_and_redo():
     history = History(Maze(3, 3))
     history.checkpoint()

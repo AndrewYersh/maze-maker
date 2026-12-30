@@ -305,4 +305,7 @@ def load_html(path: str | Path) -> Maze:
     match = re.search(r'<script type="application/json" id="maze-data">(.*?)</script>', text, re.S)
     if match is None:
         raise ValueError("В файле нет данных лабиринта")
-    return Maze.from_dict(json.loads(match[1]))
+    try:
+        return Maze.from_dict(json.loads(match[1]))
+    except RecursionError:  # намеренно испорченный файл с огромной вложенностью
+        raise ValueError("Данные лабиринта повреждены") from None
