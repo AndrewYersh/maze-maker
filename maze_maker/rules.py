@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .model import Cell, Maze
+from .routes import MIN_STRAIGHT
 
 CLASSIC_SIZE = 16
 MAX_SIDE = {"small": 16, "classic": CLASSIC_SIZE, "half": 32}
@@ -24,6 +25,15 @@ def default_goal(rules: str, width: int, height: int) -> tuple[Cell, tuple[int, 
     if rules == "small":
         return (width // 2, height - 1 - height // 2), (1, 1)
     return ((width - 2) // 2, (height - 2) // 2), (2, 2)
+
+
+def default_routes(width: int, height: int) -> tuple[int, int, int]:
+    """Число обходов, число прямых и длина прямой, близкие к соревновательным.
+
+    У лабиринтов 16x16 из коллекции github.com/micromouseonline/mazefiles обычно около
+    15 обходных путей и несколько прямых заметно длиннее половины поля.
+    """
+    return round(width * height * 0.06), 2, max(MIN_STRAIGHT, round(max(width, height) * 0.6))
 
 
 @dataclass

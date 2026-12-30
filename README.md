@@ -44,6 +44,12 @@ python -m maze_maker
 [UTAD](https://micromouse.utad.pt/pages/maze_rules.html) (классический лабиринт) и
 [NTF](https://ntf.or.jp/mouse/rule/kitei_micro-EN.html) (половинный).
 
+**Обходы и прямые.** В режимах micromouse задаётся число независимых обходных путей и
+наименьшее число прямых не короче указанной длины. Обходы всегда длиннее
+кратчайшего пути, а хотя бы одна прямая лежит на нём. Начальные значения близки к
+[настоящим соревновательным лабиринтам](https://github.com/micromouseonline/mazefiles)
+и зависят от размера поля. Под рисунком показано, что получилось.
+
 **Генерация.** Укажите ширину и высоту и нажмите «Сгенерировать». Если размер не
 менялся, старт и финиш остаются на месте, иначе ставятся в противоположные углы.
 
@@ -94,6 +100,7 @@ pyinstaller --onefile --windowed --name MazeMaker --paths . --distpath . maze_ma
 | --- | --- |
 | `maze_maker/model.py` | сетка, стены, поиск пути, сериализация |
 | `maze_maker/generator.py` | генерация, в том числе по длине |
+| `maze_maker/routes.py` | подсчёт обходных путей и прямых |
 | `maze_maker/rules.py` | проверка по правилам micromouse |
 | `maze_maker/scene.py` | геометрия рисунка, общая для всех форматов |
 | `maze_maker/export.py` | PNG, JPG, PDF, HTML |

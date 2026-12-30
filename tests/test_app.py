@@ -10,6 +10,7 @@ from maze_maker import app as app_module
 from maze_maker.app import App, wall_at
 from maze_maker.export import load_html, render_pdf, save_html
 from maze_maker.model import Maze
+from maze_maker.routes import count_straights, loop_count
 
 
 @pytest.fixture
@@ -123,6 +124,47 @@ def test_micromouse_mode(app, rules):
     app.undo()  # к обычному лабиринту: режим и размер на панели возвращаются
     assert app.rules == "" and app.width_var.get() == "20"
     assert app.rules_label.winfo_manager() == ""
+
+
+def test_loops_and_straights_settings(app):
+    choose_mode(app, "small")
+    routes = app.route_vars
+    assert [var.get() for var in routes.values()] == ["7", "2", "7"]
+    app.width_var.set("16")
+    app.height_var.set("16")
+    assert [var.get() for var in routes.values()] == ["15", "2", "10"]
+    for name, value in (("loops", "9"), ("straights", "3"), ("length", "12")):
+        routes[name].set(value)
+    app.height_var.set("14")  # свои значения размер уже не меняет
+    assert routes["loops"].get() == "9"
+    app.generate()
+    wait(app)
+    assert loop_count(app.maze) == 9
+    assert count_straights(app.maze, 12) >= 3
+    assert app.stats.get().startswith("Обходных путей: 9. Прямых от 12 ячеек: ")
+    # Правка стены сразу меняет сводку.
+    wall = next(
+        ((x, y), (x + 1, y))
+        for y in range(14)
+        for x in range(15)
+        if app.maze.has_wall((x, y), (x + 1, y))
+    )
+    app.maze.set_wall(*wall, False)
+    app.refresh()
+    assert app.stats.get().startswith("Обходных путей: 10.")
+
+
+@pytest.mark.parametrize("name", ["loops", "straights", "length"])
+def test_bad_routes_show_warning(app, monkeypatch, name):
+    shown = []
+    monkeypatch.setattr(app_module.messagebox, "showwarning", lambda *a, **k: shown.append(a))
+    choose_mode(app, "small")
+    for value in ("", "-1"):
+        app.route_vars[name].set(value)
+        app.generate()
+        wait(app)
+    assert len(shown) == 2
+    assert app.maze.rules == ""
 
 
 def test_small_mode_survives_save_and_open(app, monkeypatch, tmp_path):

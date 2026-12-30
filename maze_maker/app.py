@@ -25,7 +25,8 @@ from .generator import (
 from .help import HelpTab
 from .history import History
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
-from .rules import MAX_SIDE, Issue, check, default_goal
+from .routes import loop_count, straights
+from .rules import MAX_SIDE, Issue, check, default_goal, default_routes
 from .scene import MARGIN, WALL_WIDTH, number_size
 
 HOVER_COLOR = "#f59e0b"
@@ -33,7 +34,7 @@ ISSUE_COLOR = "#e11d48"
 HINT_COLOR = "#52606d"
 MIN_FONT = 7  # мельче числа на экране не прочитать
 HINTS = {
-    "walls": "Щёлкните между ячейками, чтобы поставить или убрать стену.",
+    "walls": "Щёлкните между ячейками: стена появится или исчезнет.",
     "start": "Щёлкните ячейку, которая станет стартом (зелёный круг).",
     "finish": "Щёлкните ячейку, которая станет финишем (красный ромб).",
 }
@@ -81,7 +82,11 @@ class App(ttk.Frame):
         self.mode = tk.StringVar(value=MODES[""])
         self.goal_vars = {name: tk.StringVar() for name in ("x", "y", "width", "height")}
         self.goal_centered = True  # финиш сам держится середины поля, пока его не задали
-        self.updating_goal = False
+        # То же для обходов и прямых: пока их не изменили, они зависят от размера поля.
+        self.route_vars = {name: tk.StringVar() for name in ("loops", "straights", "length")}
+        self.routes_default = True
+        self.updating = False
+        self.stats = tk.StringVar()
         self.issues: list[Issue] = []
         self.width_var = tk.StringVar(value="20")
         self.height_var = tk.StringVar(value="20")
@@ -114,6 +119,8 @@ class App(ttk.Frame):
             var.trace_add("write", lambda *_: self._on_size_change())
         for var in self.goal_vars.values():
             var.trace_add("write", lambda *_: self._on_goal_change())
+        for var in self.route_vars.values():
+            var.trace_add("write", lambda *_: self._on_routes_change())
         for var in options:
             var.trace_add("write", lambda *_: self._update_length_hint())
         self._show_mode()
@@ -187,11 +194,11 @@ class App(ttk.Frame):
         panel = ttk.Frame(self.maze_tab, padding=12)
         panel.pack(side="left", fill="y")
 
-        modes = ttk.Combobox(
+        choice = ttk.Combobox(
             panel, textvariable=self.mode, values=list(MODES.values()), state="readonly"
         )
-        modes.pack(fill="x", pady=(0, 10))
-        modes.bind("<<ComboboxSelected>>", lambda _: self._on_mode_change())
+        choice.pack(fill="x", pady=(0, 10))
+        choice.bind("<<ComboboxSelected>>", lambda _: self._on_mode_change())
 
         size = ttk.LabelFrame(panel, text="Размер, ячеек", padding=8)
         size.pack(fill="x")
@@ -205,10 +212,7 @@ class App(ttk.Frame):
         )
         goal = self.goal_vars
         fields = (("x", "x"), ("y", "y"), ("Шир.", "width"), ("Выс.", "height"))
-        for label, name in fields:
-            ttk.Label(self.goal_frame, text=label).pack(side="left")
-            entry = ttk.Entry(self.goal_frame, width=3, textvariable=goal[name])
-            entry.pack(side="left", padx=(3, 8))
+        self._entry_row(self.goal_frame, [(label, goal[name]) for label, name in fields])
 
         length = ttk.LabelFrame(panel, text="Длина пути", padding=8)
         length.pack(fill="x", pady=(10, 0))
@@ -226,6 +230,17 @@ class App(ttk.Frame):
         self.random_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Label(length, textvariable=self.length_hint, wraplength=230, foreground=HINT_COLOR).grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+
+        self.routes_frame = ttk.LabelFrame(panel, text="Обходные пути и прямые", padding=8)
+        routes = self.route_vars
+        self._entry_row(
+            self.routes_frame,
+            (
+                ("Обходов", routes["loops"]),
+                ("Прямых", routes["straights"]),
+                ("от", routes["length"]),
+            ),
         )
 
         self.central_check = ttk.Checkbutton(panel, variable=self.central)
@@ -263,7 +278,8 @@ class App(ttk.Frame):
         self.distances_check.pack(anchor="w", padx=(20, 0), pady=(4, 0))
 
         files = ttk.Frame(panel)
-        files.pack(side="bottom", fill="x")
+        # Место под эти кнопки отводится первым: они видны и в невысоком окне.
+        files.pack(side="bottom", fill="x", before=choice)
         for row, (label, command) in enumerate(
             (
                 ("Открыть…", self.open),
@@ -275,6 +291,13 @@ class App(ttk.Frame):
                 row=row // 2, column=row % 2, columnspan=1 + row // 2, sticky="ew", pady=(6, 0)
             )
         files.columnconfigure(1, weight=1)
+
+    @staticmethod
+    def _entry_row(parent: ttk.LabelFrame, fields) -> None:
+        """Добавляет в одну строку несколько узких полей с подписями."""
+        for label, var in fields:
+            ttk.Label(parent, text=label).pack(side="left")
+            ttk.Entry(parent, width=3, textvariable=var).pack(side="left", padx=(3, 8))
 
     @staticmethod
     def _number_row(parent: ttk.LabelFrame, fields, low: int, high: int) -> list[ttk.Spinbox]:
@@ -296,6 +319,7 @@ class App(ttk.Frame):
         line.pack(fill="x")
         ttk.Label(line, textvariable=self.status).pack(side="left")
         ttk.Label(line, textvariable=self.cell_info, foreground=HINT_COLOR).pack(side="right")
+        self.stats_label = ttk.Label(bar, textvariable=self.stats)
         self.rules_label = ttk.Label(bar, justify="left")
         self.rules_label.bind(
             "<Configure>", lambda e: self.rules_label.config(wraplength=max(200, e.width))
@@ -359,15 +383,32 @@ class App(ttk.Frame):
         """Проверяет лабиринт по его правилам и пишет итог под рисунком."""
         self.issues = check(self.maze)
         if not self.maze.rules:
+            self.stats_label.pack_forget()
             self.rules_label.pack_forget()
             return
+        self.stats_label.pack(fill="x", pady=(4, 0))
         self.rules_label.pack(fill="x", pady=(4, 0))
+        self._update_stats()
         broken = [issue.text for issue in self.issues if issue.severe]
         notes = [issue.text for issue in self.issues if not issue.severe]
         text = "Правила micromouse " + ("нарушены: " + " ".join(broken) if broken else "соблюдены.")
         if notes:
             text += " Замечания: " + " ".join(notes)
         self.rules_label.config(text=text, foreground=ISSUE_COLOR if broken else "#237a46")
+
+    def _update_stats(self) -> None:
+        """Пишет, сколько в лабиринте обходных путей и длинных прямых."""
+        if not self.maze.rules:
+            return
+        lengths = [len(run) for run in straights(self.maze)]
+        text = f"Обходных путей: {loop_count(self.maze)}."
+        try:
+            least = int(self.route_vars["length"].get())
+        except ValueError:
+            pass
+        else:
+            text += f" Прямых от {least} ячеек: {sum(n >= least for n in lengths)}."
+        self.stats.set(f"{text} Самая длинная: {max(lengths, default=0)}.")
 
     def _draw_issues(self) -> None:
         """Обводит на экране ячейки и столбики, нарушающие правила."""
@@ -486,6 +527,7 @@ class App(ttk.Frame):
     def _on_mode_change(self) -> None:
         size = DEFAULT_SIDE[self.rules]
         self.goal_centered = True
+        self.routes_default = True
         self.central.set(bool(self.rules))
         self.width_var.set(str(size))
         self.height_var.set(str(size))
@@ -503,35 +545,49 @@ class App(ttk.Frame):
             self.goal_frame.pack(fill="x", pady=(10, 0), before=self.length_frame)
         else:
             self.goal_frame.pack_forget()
+        if rules:
+            self.routes_frame.pack(fill="x", pady=(10, 0), before=self.central_check)
+        else:
+            self.routes_frame.pack_forget()
         self.central_check.config(
-            text="Не проходится по правилу\nправой/левой руки"
+            text="Защита от правила руки"
             if rules
             else "Финиш в центре, не проходится\nпо правилу правой/левой руки"
         )
         self._on_size_change()
 
     def _on_size_change(self) -> None:
-        if self.goal_centered:
-            try:
-                width, height = self._read_size()
-            except ValueError:
-                pass
-            else:
+        try:
+            width, height = self._read_size()
+        except ValueError:
+            pass
+        else:
+            if self.goal_centered:
                 self._set_goal(*default_goal(self.rules, width, height), height)
+            if self.routes_default:
+                self._fill(self.route_vars, default_routes(width, height))
         self._update_length_hint()
 
     def _on_goal_change(self) -> None:
-        if not self.updating_goal:
+        if not self.updating:
             self.goal_centered = False
             self._update_length_hint()
 
+    def _on_routes_change(self) -> None:
+        if not self.updating:
+            self.routes_default = False
+        self._update_stats()
+
+    def _fill(self, variables: dict[str, tk.StringVar], values) -> None:
+        """Заполняет поля от имени программы, а не пользователя."""
+        self.updating = True
+        for var, value in zip(variables.values(), values):
+            var.set(str(value))
+        self.updating = False
+
     def _set_goal(self, corner: Cell, size: tuple[int, int], height: int) -> None:
         """Записывает финиш в поля; на экране y отсчитывается снизу."""
-        self.updating_goal = True
-        values = (corner[0], height - corner[1] - size[1], *size)
-        for var, value in zip(self.goal_vars.values(), values):
-            var.set(str(value))
-        self.updating_goal = False
+        self._fill(self.goal_vars, (corner[0], height - corner[1] - size[1], *size))
 
     def _read_goal(self, width: int, height: int) -> tuple[Cell, tuple[int, int]]:
         """Левая верхняя ячейка и размер финиша для выбранного режима."""
@@ -544,6 +600,14 @@ class App(ttk.Frame):
         if w < 1 or h < 1 or x < 0 or y < 0 or x + w > width or y + h > height:
             raise ValueError("Финиш выходит за границы поля.")
         return (x, height - y - h), (w, h)
+
+    def _read_routes(self) -> dict[str, int]:
+        """Настройки обходов и прямых в виде параметров generate_micromouse."""
+        try:
+            loops, count, length = (int(var.get()) for var in self.route_vars.values())
+        except ValueError:
+            raise ValueError("Число обходов, прямых и их длина должны быть целыми.") from None
+        return {"loops": loops, "straights": count, "straight_length": length}
 
     # --- генерация -------------------------------------------------------
 
@@ -567,11 +631,12 @@ class App(ttk.Frame):
         if self.locked:
             return
         rules = self.rules
-        goal = None
+        goal, routes = None, {}
         try:
             width, height = self._read_size()
             if rules:
                 goal = self._read_goal(width, height)
+                routes = self._read_routes()
             length = None
             if self.use_length.get():
                 try:
@@ -589,7 +654,7 @@ class App(ttk.Frame):
             try:
                 if goal:
                     result = generate_micromouse(
-                        width, height, *goal, length, defeat_hand=central, rules=rules
+                        width, height, *goal, length, central, rules, **routes
                     )
                 elif central:
                     result = generate_central(width, height, length, ends[0])
@@ -719,6 +784,7 @@ class App(ttk.Frame):
         if self.rules != maze.rules:
             self.mode.set(MODES[maze.rules])
             self.central.set(bool(maze.rules))
+            self.routes_default = True
         center = default_goal(maze.rules, maze.width, maze.height)
         self.goal_centered = not maze.rules or (maze.finish, maze.finish_size) == center
         self.width_var.set(str(maze.width))
@@ -882,8 +948,8 @@ def main() -> None:
     root.report_callback_exception = app.show_error
     app.pack(fill="both", expand=True)
     root.update_idletasks()
-    # Запас - на подсказки, которые появляются по ходу работы.
-    least = app.maze_tab.winfo_reqheight() + round(90 * ratio)
+    # Запас - на поля и подсказки, которые появляются в режимах micromouse.
+    least = app.maze_tab.winfo_reqheight() + round(130 * ratio)
     # Заголовок, меню и панель задач тоже занимают место, поэтому окно ставим сами:
     # система может открыть его так, что низ уйдёт за край экрана.
     height = min(max(least, round(800 * ratio)), root.winfo_screenheight() - round(130 * ratio))
