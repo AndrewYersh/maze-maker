@@ -36,6 +36,11 @@ def default_routes(width: int, height: int) -> tuple[int, int, int]:
     return round(width * height * 0.06), 2, max(MIN_STRAIGHT, round(max(width, height) * 0.6))
 
 
+def default_lengths(width: int, height: int) -> tuple[int, int]:
+    """Диапазон длины пути, который надёжно строится при любых настройках по умолчанию."""
+    return max(2, width * height // 4), max(4, width * height // 2)
+
+
 @dataclass
 class Issue:
     """Нарушение правил или, если severe ложно, замечание."""

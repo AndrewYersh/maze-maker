@@ -7,8 +7,10 @@ from maze_maker.generator import (
     centers,
     generate,
     generate_central,
+    generate_in_range,
     generate_with_length,
     length_bounds,
+    lengths_in_range,
 )
 from maze_maker.model import Maze
 
@@ -158,3 +160,34 @@ def test_length_bounds_match_brute_force():
                 low, high = length_bounds(width, height, start, finish)
                 assert low <= length <= high
                 assert (length - low) % 2 == (high - low) % 2 == 0
+
+
+def test_lengths_in_range():
+    assert lengths_in_range([(10, 60)], 15, 21) == [16, 18, 20]
+    assert lengths_in_range([(10, 60), (11, 59)], 1, 13) == [10, 11, 12, 13]
+    with pytest.raises(LengthError, match="длиной 21 .* чётная, от 10 до 60"):
+        lengths_in_range([(10, 60)], 21, 21)
+    with pytest.raises(LengthError, match="от 70 до 90"):
+        lengths_in_range([(10, 60)], 70, 90)
+
+
+def test_generate_in_range_tries_other_lengths():
+    tried = []
+
+    def build(length, limit):
+        tried.append(length)
+        if length > 12:
+            raise LengthError("не вышло")
+        return length
+
+    result = generate_in_range(list(range(10, 60)), build, random.Random(1))
+    assert result <= 12
+    assert tried == sorted(tried, reverse=True)  # после неудачи пробуются меньшие
+
+
+def test_generate_in_range_gives_up_in_time():
+    def build(length, limit):
+        raise LengthError("не вышло")
+
+    with pytest.raises(LengthError, match="от 10 до 19"):
+        generate_in_range(list(range(10, 20)), build, random.Random(1), time_limit=0.05)

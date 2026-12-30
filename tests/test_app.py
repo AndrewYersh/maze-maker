@@ -8,7 +8,9 @@ import pytest
 
 from maze_maker import app as app_module
 from maze_maker.app import App, wall_at
+from maze_maker.help import ROUTES_SECTION
 from maze_maker.export import load_html, render_pdf, save_html
+from maze_maker.generator import generate
 from maze_maker.model import Maze
 from maze_maker.routes import count_straights, loop_count
 
@@ -23,6 +25,12 @@ def app():
     app = App(root)
     app.pack(fill="both", expand=True)
     root.update()
+    # Большинству проверок удобнее обычный лабиринт 20x20.
+    choose_mode(app, "")
+    app.history.reset(generate(20, 20))
+    app._show_settings()
+    app.refresh()
+    root.update()
     yield app
     root.destroy()
 
@@ -31,6 +39,11 @@ def press(app, x, y, event="<Button-1>"):
     sx, sy = app._to_screen(x, y)
     app.canvas.event_generate(event, x=round(sx), y=round(sy))
     app.root.update()
+
+
+def set_lengths(app, low, high):
+    app.length_vars["low"].set(low)
+    app.length_vars["high"].set(high)
 
 
 def choose_mode(app, rules):
@@ -45,6 +58,125 @@ def wait(app):
         app.root.update()
         time.sleep(0.01)
     assert not app.busy
+
+
+def test_starts_with_small_micromouse_maze():
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Нет графического экрана")
+    try:
+        app = App(root)
+        app.pack()
+        root.update()
+        assert app.rules == app.maze.rules == "small"
+        assert (app.maze.width, app.maze.height) == (11, 11)
+        assert app.width_var.get() == "11"
+        assert "соблюдены" in app.rules_label["text"]
+        assert app.stats.get().startswith("Обходных путей: 7. Прямых от 7 ячеек: ")
+        assert not app.history.modified
+        assert not app.stale_bar.winfo_manager()
+    finally:
+        root.destroy()
+
+
+def test_stale_bar_follows_settings(app):
+    def stale():
+        return bool(app.stale_bar.winfo_manager())
+
+    assert not stale()
+    choose_mode(app, "classic")
+    assert stale()
+    assert app.maze.rules == ""  # сам лабиринт не подменяется
+    choose_mode(app, "")
+    assert not stale()  # настройки вернулись к прежним
+
+    choose_mode(app, "small")
+    app.generate()
+    wait(app)
+    assert not stale()
+    for var, value in (
+        (app.width_var, "10"),
+        (app.goal_vars["x"], "3"),
+        (app.route_vars["loops"], "4"),
+        (app.central, False),
+        (app.use_length, True),
+    ):
+        var.set(value)
+        assert stale()
+        app.generate()
+        wait(app)
+        assert not stale()
+    set_lengths(app, "20", "30")
+    assert stale()
+    app.undo()
+    assert stale()  # лабиринт того же размера, а новый диапазон не применён
+    while app.maze.width != 11:
+        app.undo()
+    assert app.width_var.get() == "11"
+    assert not stale()  # панель показывает настройки вернувшегося лабиринта
+
+
+def test_wall_edit_does_not_touch_settings(app):
+    choose_mode(app, "classic")
+    press(app, 5, 4.5)
+    press(app, 5, 4.5, "<ButtonRelease-1>")
+    app.undo()
+    assert app.rules == "classic"  # выбранный режим не сбросился
+    assert app.stale_bar.winfo_manager()
+
+
+def test_moving_goal_by_mouse_keeps_maze_fresh(app):
+    choose_mode(app, "small")
+    app.generate()
+    wait(app)
+    app.tool.set("finish")
+    press(app, 7.5, 2.5)
+    assert app.goal_vars["x"].get() == "7"
+    assert not app.stale_bar.winfo_manager()
+
+
+@pytest.mark.parametrize("rules", ["", "small"])
+def test_length_range(app, rules):
+    choose_mode(app, rules)
+    app.use_length.set(True)
+    low, high = (60, 70) if rules == "" else (24, 34)
+    set_lengths(app, str(low), str(high))
+    found = set()
+    for _ in range(6):
+        app.generate()
+        wait(app)
+        found.add(len(app.maze.solve()) - 1)
+    assert all(low <= length <= high for length in found)
+    assert len(found) > 1  # длина выбирается случайно, а не одна и та же
+
+
+def test_open_ended_length_range(app):
+    choose_mode(app, "small")
+    app.use_length.set(True)
+    set_lengths(app, "50", "")
+    app.generate()
+    wait(app)
+    assert 50 <= len(app.maze.solve()) - 1 <= 60
+    set_lengths(app, "", "12")
+    app.generate()
+    wait(app)
+    assert 10 <= len(app.maze.solve()) - 1 <= 12
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "message"),
+    [("40", "30", "больше его конца"), ("x", "30", "целым"), ("21", "21", "чётная, от 10")],
+)
+def test_bad_length_range(app, monkeypatch, low, high, message):
+    shown = []
+    monkeypatch.setattr(app_module.messagebox, "showwarning", lambda *a, **k: shown.append(a[1]))
+    choose_mode(app, "small")
+    app.use_length.set(True)
+    set_lengths(app, low, high)
+    app.generate()
+    wait(app)
+    assert len(shown) == 1 and message in shown[0]
 
 
 def test_wall_at():
@@ -90,7 +222,7 @@ def test_generate_with_size_and_length(app):
     app.width_var.set("15")
     app.height_var.set("12")
     app.use_length.set(True)
-    app.length_var.set("77")
+    set_lengths(app, "77", "77")
     app.generate()
     wait(app)
     assert (app.maze.width, app.maze.height) == (15, 12)
@@ -199,7 +331,7 @@ def test_half_mode_goal_fields(app):
     for name, value in (("x", "10"), ("y", "1"), ("width", "3"), ("height", "4")):
         app.goal_vars[name].set(value)
     app.use_length.set(True)
-    app.length_var.set("40")
+    set_lengths(app, "40", "40")
     app.generate()
     wait(app)
     assert app.maze.finish == (10, 12 - 1 - 4)
@@ -281,7 +413,7 @@ def test_internal_error_is_shown_once(app, monkeypatch):
 def test_generate_central_maze(app):
     app.central.set(True)
     app.use_length.set(True)
-    app.length_var.set("81")
+    set_lengths(app, "81", "81")
     assert "от 18 до примерно 200" in app.length_hint.get()
     assert str(app.random_check["state"]) == "disabled"
     app.generate()
@@ -297,7 +429,7 @@ def test_bad_parameters_show_warning_and_keep_maze(app, monkeypatch, width, leng
     before = app.maze.copy()
     app.width_var.set(width)
     app.use_length.set(True)
-    app.length_var.set(length)
+    set_lengths(app, length, length)
     app.generate()
     wait(app)
     assert len(shown) == 1
@@ -375,6 +507,11 @@ def test_help_tab(app):
     app.root.update()
     assert app.tabs.tab(app.tabs.select(), "text") == "Help"
     text = app.help_tab.text.get("1.0", "end")
+    assert len(app.help_tab.images) == 19
+    app.show_help(ROUTES_SECTION)
+    app.root.update()
+    top = app.help_tab.text.index("@0,30")
+    assert app.help_tab.text.get(f"{top} linestart", f"{top} lineend") == ROUTES_SECTION
     assert "Быстрый старт" in text and "Расстояния от финиша" in text
     before = app.maze
     app.history.replace(Maze(5, 5))

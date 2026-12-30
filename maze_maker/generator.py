@@ -17,6 +17,7 @@ from __future__ import annotations
 import random
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .model import Cell, Maze, rectangle
@@ -530,6 +531,63 @@ def _is_lonely(maze: Maze, post: Cell) -> bool:
         or maze.right[y - 1][x - 1]
         or maze.right[y][x - 1]
     )
+
+
+# --- диапазон длин ---------------------------------------------------------
+
+
+def lengths_in_range(bounds: list[tuple[int, int]], low: int, high: int) -> list[int]:
+    """Длины от low до high, возможные хотя бы для одной пары границ.
+
+    В каждой паре (наименьшая, наибольшая) подходят длины через одну: чётность пути
+    задана положением старта и финиша.
+    """
+    lengths = {
+        length
+        for least, most in bounds
+        for length in range(least, min(most, high) + 1, 2)
+        if length >= low
+    }
+    if not lengths:
+        least, most = min(a for a, _ in bounds), max(b for _, b in bounds)
+        kind = ""
+        if len({a % 2 for a, _ in bounds}) == 1:
+            kind = "нечётная, " if least % 2 else "чётная, "
+        wanted = f"{low}" if low == high else f"от {low} до {high}"
+        raise LengthError(
+            f"Путь длиной {wanted} построить нельзя. Возможная длина: {kind}от {least} до {most}."
+        )
+    return sorted(lengths)
+
+
+def generate_in_range(
+    lengths: list[int],
+    build: Callable[[int, float], Maze],
+    rng: random.Random | None = None,
+    time_limit: float = 8.0,
+) -> Maze:
+    """Лабиринт со случайной длиной пути из lengths.
+
+    build получает длину и время на попытку. Если длина не получилась, пробуются
+    меньшие, затем снова любые: одни пожелания мешают длинным путям, другие коротким.
+    """
+    rng = rng or random.Random()
+    if len(lengths) == 1:
+        return build(lengths[0], time_limit)
+    deadline = time.monotonic() + time_limit
+    options = lengths
+    while True:
+        length = rng.choice(options)
+        left = deadline - time.monotonic()
+        try:
+            return build(length, max(0.1, min(left, time_limit / 6)))
+        except LengthError:
+            if time.monotonic() > deadline:
+                raise LengthError(
+                    f"Не удалось построить лабиринт с путём от {lengths[0]} до {lengths[-1]} "
+                    "шагов и остальными настройками. Расширьте диапазон или смягчите их."
+                ) from None
+            options = [n for n in options if n < length] or lengths
 
 
 # --- проверки ------------------------------------------------------------

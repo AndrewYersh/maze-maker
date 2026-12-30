@@ -17,16 +17,25 @@ from .generator import (
     central_finishes,
     generate,
     generate_central,
+    generate_in_range,
     generate_micromouse,
     generate_with_length,
     length_bounds,
+    lengths_in_range,
     micromouse_entrances,
 )
-from .help import HelpTab
+from .help import ROUTES_SECTION, HelpTab
 from .history import History
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
 from .routes import loop_count, straights
-from .rules import MAX_SIDE, Issue, check, default_goal, default_routes
+from .rules import (
+    MAX_SIDE,
+    Issue,
+    check,
+    default_goal,
+    default_lengths,
+    default_routes,
+)
 from .scene import MARGIN, WALL_WIDTH, number_size
 
 HOVER_COLOR = "#f59e0b"
@@ -45,6 +54,9 @@ MODES = {
     "classic": "Micromouse 16×16",
     "half": "Micromouse до 32×32",
 }
+FIRST_MODE = "small"  # режим сразу после запуска
+TIME_LIMIT = 8.0  # секунд на построение
+STALE_COLOR = "#fde68a"
 DEFAULT_SIDE = {"": 20, "small": 11, "classic": 16, "half": 32}
 FORMATS = {"PNG": "Картинка PNG", "PDF": "Документ PDF", "JPG": "Картинка JPG"}
 
@@ -65,11 +77,26 @@ def wall_at(maze: Maze, x: float, y: float) -> Wall | None:
     return (a, b) if maze.contains(a) and maze.contains(b) else None
 
 
+def first_maze() -> Maze:
+    """Лабиринт, с которым открывается программа."""
+    side = DEFAULT_SIDE[FIRST_MODE]
+    loops, count, length = default_routes(side, side)
+    return generate_micromouse(
+        side,
+        side,
+        *default_goal(FIRST_MODE, side, side),
+        rules=FIRST_MODE,
+        loops=loops,
+        straights=count,
+        straight_length=length,
+    )
+
+
 class App(ttk.Frame):
     def __init__(self, root: tk.Tk):
         super().__init__(root)
         self.root = root
-        self.history = History(generate(20, 20))
+        self.history = History(first_maze())
         self.file: Path | None = None
         self.scale = 1  # пикселей в ячейке
         self.origin = (0, 0)  # левый верхний угол лабиринта на холсте
@@ -79,21 +106,26 @@ class App(ttk.Frame):
         self.showing_error = False
         self.results: queue.Queue = queue.Queue()
 
-        self.mode = tk.StringVar(value=MODES[""])
+        self.mode = tk.StringVar(value=MODES[FIRST_MODE])
         self.goal_vars = {name: tk.StringVar() for name in ("x", "y", "width", "height")}
         self.goal_centered = True  # финиш сам держится середины поля, пока его не задали
-        # То же для обходов и прямых: пока их не изменили, они зависят от размера поля.
+        # То же для длин, обходов и прямых: пока их не изменили, они зависят от размера.
+        self.length_vars = {name: tk.StringVar() for name in ("low", "high")}
+        self.lengths_default = True
         self.route_vars = {name: tk.StringVar() for name in ("loops", "straights", "length")}
         self.routes_default = True
         self.updating = False
         self.stats = tk.StringVar()
         self.issues: list[Issue] = []
-        self.width_var = tk.StringVar(value="20")
-        self.height_var = tk.StringVar(value="20")
+        self.width_var = tk.StringVar(value=str(self.maze.width))
+        self.height_var = tk.StringVar(value=str(self.maze.height))
         self.use_length = tk.BooleanVar(value=False)
-        self.length_var = tk.StringVar(value="100")
         self.random_ends = tk.BooleanVar(value=False)
-        self.central = tk.BooleanVar(value=False)
+        self.central = tk.BooleanVar(value=True)
+        # Настройки, которым соответствует лабиринт на экране, и настройки генерации,
+        # которая сейчас идёт. None - окно ещё строится.
+        self.fresh: tuple | None = None
+        self.pending: tuple = ()
         self.tool = tk.StringVar(value="walls")
         self.show_solution = tk.BooleanVar(value=False)
         self.show_distances = tk.BooleanVar(value=False)
@@ -121,9 +153,12 @@ class App(ttk.Frame):
             var.trace_add("write", lambda *_: self._on_goal_change())
         for var in self.route_vars.values():
             var.trace_add("write", lambda *_: self._on_routes_change())
+        for var in self.length_vars.values():
+            var.trace_add("write", lambda *_: self._on_lengths_change())
         for var in options:
             var.trace_add("write", lambda *_: self._update_length_hint())
         self._show_mode()
+        self._mark_fresh()
         self.refresh()
         self._update_tool()
 
@@ -153,8 +188,10 @@ class App(ttk.Frame):
         self.root.bind_all("<Control-KeyPress>", self._on_shortcut)
         self.root.bind_all("<F1>", lambda _: self.show_help())
 
-    def show_help(self) -> None:
+    def show_help(self, section: str | None = None) -> None:
         self.tabs.select(self.help_tab)
+        if section:
+            self.help_tab.show(section)
 
     @property
     def with_distances(self) -> bool:
@@ -214,25 +251,31 @@ class App(ttk.Frame):
         fields = (("x", "x"), ("y", "y"), ("Шир.", "width"), ("Выс.", "height"))
         self._entry_row(self.goal_frame, [(label, goal[name]) for label, name in fields])
 
-        length = ttk.LabelFrame(panel, text="Длина пути", padding=8)
+        length = ttk.LabelFrame(panel, text="Длина пути, шагов", padding=8)
         length.pack(fill="x", pady=(10, 0))
         self.length_frame = length
-        ttk.Checkbutton(length, text="Задать длину, шагов:", variable=self.use_length).grid(
-            row=0, column=0, sticky="w"
-        )
-        self.length_box = ttk.Spinbox(
-            length, from_=1, to=MAX_SIZE**2, width=7, textvariable=self.length_var
-        )
-        self.length_box.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        row = ttk.Frame(length)
+        row.grid(row=0, column=0, sticky="w")
+        ttk.Checkbutton(row, text="Задать", variable=self.use_length).pack(side="left")
+        self.length_boxes = []
+        for label, var in (("от", self.length_vars["low"]), ("до", self.length_vars["high"])):
+            ttk.Label(row, text=label).pack(side="left", padx=(8, 0))
+            box = ttk.Entry(row, width=5, textvariable=var)
+            box.pack(side="left", padx=(4, 0))
+            self.length_boxes.append(box)
         self.random_check = ttk.Checkbutton(
             length, text="Подобрать старт и финиш", variable=self.random_ends
         )
-        self.random_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.random_check.grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Label(length, textvariable=self.length_hint, wraplength=230, foreground=HINT_COLOR).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0)
+            row=2, column=0, sticky="w", pady=(4, 0)
         )
 
-        self.routes_frame = ttk.LabelFrame(panel, text="Обходные пути и прямые", padding=8)
+        title = ttk.Label(
+            panel, text="Обходные пути и прямые (примеры)", foreground="#1d4ed8", cursor="hand2"
+        )
+        title.bind("<Button-1>", lambda _: self.show_help(ROUTES_SECTION))
+        self.routes_frame = ttk.LabelFrame(panel, labelwidget=title, padding=8)
         routes = self.route_vars
         self._entry_row(
             self.routes_frame,
@@ -326,6 +369,15 @@ class App(ttk.Frame):
         )
         self.canvas = tk.Canvas(self.maze_tab, background="white", highlightthickness=0)
         self.canvas.pack(side="left", fill="both", expand=True)
+        self.stale_bar = tk.Frame(self.maze_tab, background=STALE_COLOR, padx=12, pady=6)
+        tk.Label(
+            self.stale_bar,
+            text="Настройки изменились, здесь ещё прежний лабиринт.",
+            background=STALE_COLOR,
+        ).pack(side="left")
+        ttk.Button(self.stale_bar, text="Сгенерировать новый", command=self.generate).pack(
+            side="right"
+        )
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.canvas.bind("<Button-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
@@ -459,11 +511,10 @@ class App(ttk.Frame):
 
     def _update_length_hint(self) -> None:
         enabled = self.use_length.get()
-        state = "normal" if enabled else "disabled"
-        self.length_box.config(state=state)
-        central = self.central.get()
+        for box in self.length_boxes:
+            box.config(state="normal" if enabled else "disabled")
         rules = self.rules
-        free_ends = enabled and not central and not rules
+        free_ends = enabled and not self.central.get() and not rules
         self.random_check.config(state="normal" if free_ends else "disabled")
         if rules:  # старт и финиш заданы правилами
             self.random_check.grid_remove()
@@ -472,50 +523,59 @@ class App(ttk.Frame):
         hint = ""
         if enabled:
             try:
-                width, height = self._read_size()
-            except ValueError:
-                pass
+                bounds, most, exact = self._length_bounds(*self._read_size())
+            except ValueError as error:
+                hint = str(error)
             else:
-                if rules:
-                    hint = self._micromouse_hint(width, height)
-                elif central:
-                    hint = self._central_hint(width, height)
-                elif self.random_ends.get():
-                    hint = f"Возможная длина: от 1 до {width * height - 1}."
-                else:
-                    low, high = length_bounds(width, height, *self._endpoints(width, height))
-                    kind = "нечётная" if low % 2 else "чётная"
-                    hint = f"Для этих старта и финиша: {kind}, от {low} до {high}."
+                least = min(low for low, _ in bounds)
+                kind = ""
+                if len({low % 2 for low, _ in bounds}) == 1:
+                    kind = "нечётная, " if least % 2 else "чётная, "
+                hint = f"Возможна {kind}от {least} до {'' if exact else 'примерно '}{most}."
         self.length_hint.set(hint)
+        self._update_stale()
 
-    def _central_hint(self, width: int, height: int) -> str:
-        start = self._endpoints(width, height)[0]
-        lows = [
-            length_bounds(width, height, start, cell)[0]
-            for cell in central_finishes(width, height, start)
-        ]
-        if not lows:
-            return "Старт слишком близко к центру или поле слишком маленькое."
-        kind = ""
-        if len({low % 2 for low in lows}) == 1:
-            kind = "нечётная, " if lows[0] % 2 else "чётная, "
-        # Верхняя граница - опытная: дальше построение часто не удаётся.
-        high = max(max(lows), width * height // 2)
-        return f"Для финиша в центре: {kind}от {min(lows)} до примерно {high}."
+    def _length_bounds(self, width: int, height: int) -> tuple[list[tuple[int, int]], int, bool]:
+        """Границы длины для выбранных настроек, наибольшая разумная длина и точна ли она.
 
-    def _micromouse_hint(self, width: int, height: int) -> str:
-        try:
+        Если лабиринт с такими настройками невозможен - ValueError с объяснением.
+        """
+        protected = self.central.get()
+        if self.rules:
             entrances = micromouse_entrances(width, height, *self._read_goal(width, height))
-        except ValueError as error:
-            return str(error)
-        low = min(entrance.low for entrance in entrances)
-        high = max(entrance.high for entrance in entrances)
-        if self.central.get() and high > width * height // 2:
-            high = max(low, width * height // 2)
-        kind = ""
-        if len({entrance.low % 2 for entrance in entrances}) == 1:
-            kind = "нечётная, " if low % 2 else "чётная, "
-        return f"До первой ячейки финиша: {kind}от {low} до примерно {high}."
+            bounds = [(entrance.low, entrance.high) for entrance in entrances]
+        elif protected:
+            start = self._endpoints(width, height)[0]
+            bounds = [
+                length_bounds(width, height, start, cell)
+                for cell in central_finishes(width, height, start)
+            ]
+            if not bounds:
+                raise ValueError("Старт слишком близко к центру или поле слишком маленькое.")
+        elif self.random_ends.get():
+            bounds = [(1, width * height - 1), (2, width * height - 1)]
+        else:
+            bounds = [length_bounds(width, height, *self._endpoints(width, height))]
+        most = max(high for _, high in bounds)
+        if not protected:
+            return bounds, most, not self.rules
+        # С защитой верхняя граница опытная: дальше построение часто не удаётся.
+        return bounds, min(most, max(width * height // 2, max(low for low, _ in bounds))), False
+
+    def _read_lengths(self, width: int, height: int) -> list[int]:
+        """Все длины из выбранного диапазона. Пустое поле - без ограничения."""
+        bounds, most, _ = self._length_bounds(width, height)
+        try:
+            low, high = (
+                int(var.get()) if var.get().strip() else None for var in self.length_vars.values()
+            )
+        except ValueError:
+            raise ValueError("Длина пути должна быть целым числом.") from None
+        low = 1 if low is None else low
+        high = max(low, most) if high is None else high
+        if low > high:
+            raise ValueError("Начало диапазона длины больше его конца.")
+        return lengths_in_range(bounds, low, high)
 
     # --- режимы ----------------------------------------------------------
 
@@ -524,10 +584,38 @@ class App(ttk.Frame):
         """Правила, выбранные для следующей генерации."""
         return next(rules for rules, label in MODES.items() if label == self.mode.get())
 
+    def _settings(self) -> tuple:
+        """Все настройки, от которых зависит следующий лабиринт."""
+        rules = self.rules
+        settings = [rules, self.width_var, self.height_var, self.central]
+        if rules in ("small", "half"):
+            settings += self.goal_vars.values()
+        if rules:
+            settings += self.route_vars.values()
+        settings.append(self.use_length)
+        if self.use_length.get():
+            settings += self.length_vars.values()
+            if not rules and not self.central.get():
+                settings.append(self.random_ends)
+        return tuple(item.get() if isinstance(item, tk.Variable) else item for item in settings)
+
+    def _mark_fresh(self) -> None:
+        """Запоминает, что лабиринт на экране соответствует настройкам."""
+        self.fresh = self._settings()
+        self._update_stale()
+
+    def _update_stale(self) -> None:
+        """Показывает полосу над лабиринтом, если настройки изменились после него."""
+        if self.fresh is None:
+            return
+        if self.fresh == self._settings():
+            self.stale_bar.pack_forget()
+        else:
+            self.stale_bar.pack(side="top", fill="x", before=self.canvas)
+
     def _on_mode_change(self) -> None:
         size = DEFAULT_SIDE[self.rules]
-        self.goal_centered = True
-        self.routes_default = True
+        self.goal_centered = self.routes_default = self.lengths_default = True
         self.central.set(bool(self.rules))
         self.width_var.set(str(size))
         self.height_var.set(str(size))
@@ -566,6 +654,8 @@ class App(ttk.Frame):
                 self._set_goal(*default_goal(self.rules, width, height), height)
             if self.routes_default:
                 self._fill(self.route_vars, default_routes(width, height))
+            if self.lengths_default:
+                self._fill(self.length_vars, default_lengths(width, height))
         self._update_length_hint()
 
     def _on_goal_change(self) -> None:
@@ -577,6 +667,12 @@ class App(ttk.Frame):
         if not self.updating:
             self.routes_default = False
         self._update_stats()
+        self._update_stale()
+
+    def _on_lengths_change(self) -> None:
+        if not self.updating:
+            self.lengths_default = False
+        self._update_stale()
 
     def _fill(self, variables: dict[str, tk.StringVar], values) -> None:
         """Заполняет поля от имени программы, а не пользователя."""
@@ -637,33 +733,34 @@ class App(ttk.Frame):
             if rules:
                 goal = self._read_goal(width, height)
                 routes = self._read_routes()
-            length = None
-            if self.use_length.get():
-                try:
-                    length = int(self.length_var.get())
-                except ValueError:
-                    raise ValueError("Длина пути должна быть целым числом.") from None
+            lengths = self._read_lengths(width, height) if self.use_length.get() else None
         except ValueError as error:
             messagebox.showwarning("Проверьте параметры", str(error), parent=self.root)
             return
         ends = self._endpoints(width, height)
         random_ends = self.random_ends.get()
         central = self.central.get()
+        self.pending = self._settings()
+
+        def build(length: int | None, limit: float) -> Maze:
+            if goal:
+                return generate_micromouse(
+                    width, height, *goal, length, central, rules, time_limit=limit, **routes
+                )
+            if central:
+                return generate_central(width, height, length, ends[0], time_limit=limit)
+            if length is None:
+                return generate(width, height, *ends)
+            if random_ends:
+                return generate_with_length(width, height, length, time_limit=limit)
+            return generate_with_length(width, height, length, *ends, time_limit=limit)
 
         def work() -> None:
             try:
-                if goal:
-                    result = generate_micromouse(
-                        width, height, *goal, length, central, rules, **routes
-                    )
-                elif central:
-                    result = generate_central(width, height, length, ends[0])
-                elif length is None:
-                    result = generate(width, height, *ends)
-                elif random_ends:
-                    result = generate_with_length(width, height, length)
+                if lengths is None:
+                    result = build(None, TIME_LIMIT)
                 else:
-                    result = generate_with_length(width, height, length, *ends)
+                    result = generate_in_range(lengths, build, time_limit=TIME_LIMIT)
             except Exception as error:  # показываем в главном потоке
                 result = error
             self.results.put(result)
@@ -684,6 +781,8 @@ class App(ttk.Frame):
         self.generate_button.config(text="Сгенерировать", state="normal")
         if isinstance(result, Maze):
             self.history.replace(result)
+            self.fresh = self.pending
+            self._update_stale()
             self.refresh()
         elif isinstance(result, ValueError):
             messagebox.showwarning("Лабиринт не построен", str(result), parent=self.root)
@@ -717,8 +816,11 @@ class App(ttk.Frame):
                 messagebox.showwarning("Так поставить нельзя", str(error), parent=self.root)
                 return
             if self.maze.rules and self.maze.rules == self.rules:
+                fresh = self.fresh == self._settings()
                 self.goal_centered = False
                 self._set_goal(self.maze.finish, self.maze.finish_size, self.maze.height)
+                if fresh:  # поля лишь повторили то, что сделано мышью
+                    self._mark_fresh()
             self.refresh()
 
     def _on_drag(self, event: tk.Event) -> None:
@@ -774,9 +876,16 @@ class App(ttk.Frame):
     def _travel(self, move) -> None:
         # На вкладке Help правки были бы не видны.
         visible = self.tabs.select() == str(self.maze_tab)
+        before = self._shape()
         if visible and not self.locked and move():
-            self._show_settings()
+            if self._shape() != before:  # отмена правки стен настройки не трогает
+                self._show_settings()
             self.refresh()
+
+    def _shape(self) -> tuple:
+        """То, что у лабиринта общего с настройками на панели."""
+        maze = self.maze
+        return maze.rules, maze.width, maze.height, maze.finish_size, maze.rules and maze.finish
 
     def _show_settings(self) -> None:
         """Показывает на панели режим, размер и финиш текущего лабиринта."""
@@ -792,6 +901,7 @@ class App(ttk.Frame):
         if maze.rules:
             self._set_goal(maze.finish, maze.finish_size, maze.height)
         self._show_mode()
+        self._mark_fresh()
 
     # --- файлы -----------------------------------------------------------
 
@@ -948,8 +1058,8 @@ def main() -> None:
     root.report_callback_exception = app.show_error
     app.pack(fill="both", expand=True)
     root.update_idletasks()
-    # Запас - на поля и подсказки, которые появляются в режимах micromouse.
-    least = app.maze_tab.winfo_reqheight() + round(130 * ratio)
+    # Запас - на подсказки, которые появляются по ходу работы.
+    least = app.maze_tab.winfo_reqheight() + round(60 * ratio)
     # Заголовок, меню и панель задач тоже занимают место, поэтому окно ставим сами:
     # система может открыть его так, что низ уйдёт за край экрана.
     height = min(max(least, round(800 * ratio)), root.winfo_screenheight() - round(130 * ratio))
