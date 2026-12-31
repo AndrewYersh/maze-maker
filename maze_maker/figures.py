@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from .algorithms import right_hand
 from .export import render_image
 from .generator import generate_micromouse
 from .model import Cell, Maze
@@ -243,31 +244,11 @@ def _hand(width: int) -> list[Picture]:
         image = render_image(maze, cell=size)
         track = [
             (left + 0.5 * size, top + 0.5 * size)
-            for left, top, _, _ in (_box(cell, size) for cell in _wall_track(maze))
+            for left, top, _, _ in (_box(cell, size) for cell in right_hand(maze).path)
         ]
         ImageDraw.Draw(image).line(track, fill=HAND_COLOR, width=max(2, size // 9))
         pictures.append(Picture(image, caption))
     return pictures
-
-
-def _wall_track(maze: Maze) -> list[Cell]:
-    """Путь робота от старта вдоль правой стены до финиша или возвращения на старт."""
-    directions = ((1, 0), (0, 1), (-1, 0), (0, -1))  # по часовой стрелке
-    cell, heading = maze.start, 3
-    goal = maze.goal_cells()
-    track = [cell]
-    while cell not in goal:
-        exits = maze.open_neighbours(cell)
-        for turn in (1, 0, 3, 2):
-            dx, dy = directions[(heading + turn) % 4]
-            ahead = (cell[0] + dx, cell[1] + dy)
-            if ahead in exits:
-                cell, heading = ahead, (heading + turn) % 4
-                break
-        track.append(cell)
-        if cell == maze.start:  # у старта один выход, значит, круг замкнулся
-            break
-    return track
 
 
 def _distances(width: int) -> list[Picture]:

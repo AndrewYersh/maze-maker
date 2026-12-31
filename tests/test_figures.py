@@ -1,6 +1,7 @@
 import pytest
 
-from maze_maker.figures import FIGURES, _wall_track, _wrap, caption_font, compose, make
+from maze_maker.algorithms import right_hand
+from maze_maker.figures import FIGURES, _wrap, caption_font, compose, make
 from maze_maker.generator import generate_micromouse
 from maze_maker.help import GUIDE
 
@@ -40,6 +41,6 @@ def test_straights_captions_match_settings():
 
 
 @pytest.mark.parametrize("defeat", [True, False])
-def test_wall_track(defeat):
+def test_hand_figure_shows_what_caption_says(defeat):
     maze = generate_micromouse(defeat_hand=defeat)
-    assert (_wall_track(maze)[-1] in maze.goal_cells()) != defeat
+    assert (right_hand(maze).reached) != defeat

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from maze_maker import app as app_module
+from maze_maker import paths_tab
 from maze_maker.app import App, wall_at
 from maze_maker.help import ROUTES_SECTION
 from maze_maker.export import load_html, render_pdf, save_html
@@ -553,3 +554,112 @@ def test_help_tab(app):
     app.tabs.select(app.maze_tab)
     app.undo()
     assert app.maze == before
+
+
+def open_paths(app):
+    app.tabs.select(app.paths_tab)
+    wait_for_runs(app)
+    return app.paths_tab
+
+
+def wait_for_runs(app):
+    app.root.update()
+    deadline = time.monotonic() + 20
+    while not app.paths_tab.runs and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.01)
+    assert app.paths_tab.runs
+
+
+def select_algorithm(app, name):
+    app.paths_tab.table.selection_set(name)
+    app.root.update()
+
+
+def test_paths_tab_shows_every_algorithm(app):
+    choose_mode(app, "small")
+    app.generate()
+    wait(app)
+    assert not app.paths_tab.runs  # закрытая вкладка ничего не считает
+    tab = open_paths(app)
+    shortest = len(app.maze.solve()) - 1
+    assert tab.table.set("Поиск в ширину (BFS)", "steps") == str(shortest)
+    assert tab.table.set("Правило правой руки", "steps") == "—"  # защита от правила руки
+    for algorithm in paths_tab.ALGORITHMS:
+        select_algorithm(app, algorithm.name)
+        run = tab.run
+        assert tab.frame == tab.total == len(run.explored) + len(run.path)
+        assert set(tab.tiles) == set(run.explored or run.path)
+        assert tab.drawn == {frozenset(pair) for pair in zip(run.path, run.path[1:])}
+        assert ("Финиш не найден" in tab.result.get()) == (not run.reached)
+    select_algorithm(app, "Робот без карты")  # заголовок группы выбрать нельзя
+    assert tab.table.selection() == (tab.name,)
+
+
+@pytest.mark.parametrize("name", ["Алгоритм Тремо", "A*"])
+def test_paths_tab_frames(app, name):
+    tab = open_paths(app)
+    select_algorithm(app, name)
+    total = tab.total
+
+    def state():
+        return tab.frame, tab.visits.copy(), tab.drawn.copy()
+
+    tab.show_frame(total // 2)
+    middle = state()
+    tab.step(1)
+    assert tab.frame == total // 2 + 1
+    tab.step(-1)
+    assert state() == middle  # назад перерисовывается то же, что было
+    tab.slider.set(1)
+    app.root.update()
+    assert tab.frame == 1 and list(tab.visits) == [app.maze.start] and not tab.drawn
+    tab.step(-1)
+    assert tab.frame == 1
+    tab.show_frame(total)
+    tab.step(1)
+    assert tab.frame == total
+
+
+def test_paths_tab_plays_to_the_end(app, monkeypatch):
+    monkeypatch.setitem(paths_tab.SPEEDS, "Средне", 1000)
+    app.history.replace(generate(5, 5))
+    app.refresh()
+    tab = open_paths(app)
+    tab.toggle()
+    assert tab.frame == 1 and tab.timer
+    tab.toggle()  # пауза
+    assert tab.timer is None
+    tab.toggle()
+    deadline = time.monotonic() + 10
+    while tab.timer and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.001)
+    assert tab.timer is None and tab.frame == tab.total
+    tab.toggle()
+    app.tabs.select(app.maze_tab)
+    app.root.update()
+    assert tab.timer is None  # на закрытой вкладке показ останавливается
+
+
+def test_paths_tab_follows_maze_changes(app):
+    tab = open_paths(app)
+    before = tab.runs
+    app.tabs.select(app.maze_tab)
+    app.root.update()
+    app.tabs.select(app.paths_tab)
+    app.root.update()
+    assert tab.runs is before  # лабиринт прежний, считать заново незачем
+    app.tabs.select(app.maze_tab)
+    app.root.update()
+    app.history.replace(Maze(6, 4))  # все стены на месте, до финиша не дойти
+    app.refresh()
+    tab = open_paths(app)
+    assert "Пути от старта до финиша нет" in tab.result.get()
+    for algorithm in paths_tab.ALGORITHMS:
+        select_algorithm(app, algorithm.name)
+        assert not tab.run.reached and set(tab.tiles) == {(0, 0)}
+    app.generate()  # новый лабиринт готов, когда вкладка уже открыта
+    wait(app)
+    wait_for_runs(app)
+    assert tab.maze == app.maze and tab.run.reached
