@@ -13,9 +13,11 @@ from .model import Cell, Maze
 Segment = tuple[float, float, float, float]  # x0, y0, x1, y1; только вдоль осей
 
 WALL_WIDTH = 0.12
+POST_WIDTH = 0.2  # столбики шире стен, чтобы было видно, где кончается каждая стенка
 SOLUTION_WIDTH = 0.16
 MARGIN = 0.5  # поле вокруг лабиринта
 MARK_RADIUS = 0.27
+MIN_POST_CELL = 9  # пикселей; в ячейках мельче столбики на экране закрыли бы проходы
 
 # С числами в ячейках путь рисуется широкой бледной полосой, а старт - крупным
 # кругом, чтобы числа на них читались.
@@ -23,6 +25,7 @@ WIDE_SOLUTION_WIDTH = 0.6
 WIDE_START_RADIUS = 0.42
 
 WALL_COLOR = "#1f2933"
+POST_COLOR = "#8b9bad"
 START_COLOR = "#2e9e5b"
 FINISH_COLOR = "#d64545"
 SOLUTION_COLOR = "#3b82f6"
@@ -49,6 +52,7 @@ class Scene:
     width: int
     height: int
     walls: list[Segment]
+    posts: list[tuple[int, int]]  # узлы сетки, где стоят столбики
     solution: list[Segment]
     solution_width: float
     solution_color: str
@@ -67,6 +71,7 @@ def build_scene(
         width=maze.width,
         height=maze.height,
         walls=_wall_segments(maze),
+        posts=[(x, y) for y in range(maze.height + 1) for x in range(maze.width + 1)],
         solution=_path_segments(path) if path else [],
         solution_width=WIDE_SOLUTION_WIDTH if show_distances else SOLUTION_WIDTH,
         solution_color=PALE_SOLUTION_COLOR if show_distances else SOLUTION_COLOR,

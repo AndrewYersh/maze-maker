@@ -157,3 +157,17 @@ def test_export_pdf(maze, tmp_path):
 def test_unknown_format(maze, tmp_path):
     with pytest.raises(ValueError, match="Неизвестный формат"):
         export(maze, tmp_path / "a.bmp")
+
+
+def test_posts_stand_in_every_corner_in_all_formats():
+    maze = Maze(4, 3, walls=False)
+    corners = [(x, y) for y in range(4) for x in range(5)]
+    image = render_image(maze, cell=40)
+    post = (0x8B, 0x9B, 0xAD)
+    assert all(image.getpixel((x * 40 + 20, y * 40 + 20)) == post for x, y in corners)
+    plain = render_image(maze, cell=40, show_posts=False)
+    assert post not in [color for _, color in plain.getcolors()]
+    squares = re.findall(r"M(\S+) (\S+)h0.2v0.2h-0.2z", render_html(maze))
+    assert [(float(x) + 0.1, float(y) + 0.1) for x, y in squares] == corners
+    squares = re.findall(rb"(\S+) (\S+) 0.2 0.2 re", render_pdf(maze))
+    assert [(float(x) + 0.1, float(y) + 0.1) for x, y in squares] == corners

@@ -11,6 +11,9 @@ from .algorithms import KNOWN_MAP, ROBOT, Algorithm, Run
 from .model import Cell, Maze
 from .scene import (
     FINISH_COLOR,
+    MIN_POST_CELL,
+    POST_COLOR,
+    POST_WIDTH,
     SOLUTION_COLOR,
     SOLUTION_WIDTH,
     START_COLOR,
@@ -261,6 +264,13 @@ class PathsTab(ttk.Frame):
                 capstyle="projecting",
                 tags="base",
             )
+        if self.scale >= MIN_POST_CELL:
+            half = max(1, round(POST_WIDTH * self.scale / 2))
+            for post in scene.posts:
+                x, y = self._to_screen(*post)
+                canvas.create_rectangle(
+                    x - half, y - half, x + half, y + half, fill=POST_COLOR, outline="", tags="base"
+                )
         self._restart_frames(self.frame)
 
     def _restart_frames(self, frame: int) -> None:
