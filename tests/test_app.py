@@ -14,6 +14,7 @@ from maze_maker.export import load_html, render_pdf, save_html
 from maze_maker.generator import generate
 from maze_maker.model import Maze
 from maze_maker.routes import count_straights, loop_count
+from maze_maker.scene import MIN_POST_CELL, POST_COLOR
 
 
 @pytest.fixture
@@ -516,7 +517,7 @@ def test_wheel_scrolls_help_evenly(app):
     """Над картинками страница сдвигается так же, как над текстом, без прыжков."""
     app.show_help()
     app.root.update()
-    text = app.help_tab.text
+    text = app.help_window.text
     text.tk.call(text, "sync")  # высоты всех строк посчитаны
 
     def position():
@@ -536,19 +537,47 @@ def test_wheel_scrolls_help_evenly(app):
     assert max(steps) <= 60
 
 
-def test_help_tab(app):
+def test_help_window(app):
+    assert [app.tabs.tab(tab, "text") for tab in app.tabs.tabs()] == ["Лабиринт", "Просмотр путей"]
     app.show_help()
     app.root.update()
-    assert app.tabs.tab(app.tabs.select(), "text") == "Help"
-    text = app.help_tab.text.get("1.0", "end")
-    assert len(app.help_tab.images) == 8
+    window = app.help_window
+    assert window.winfo_viewable()
+    text = window.text.get("1.0", "end")
+    assert len(window.images) == 9
     app.show_help(ROUTES_SECTION)
     app.root.update()
-    top = app.help_tab.text.index("@0,30")
-    assert app.help_tab.text.get(f"{top} linestart", f"{top} lineend") == ROUTES_SECTION
+    assert app.help_window is window  # второе окно не открывается
+    top = window.text.index("@0,30")
+    assert window.text.get(f"{top} linestart", f"{top} lineend") == ROUTES_SECTION
     assert "Быстрый старт" in text and "Расстояния от финиша" in text
+    window.event_generate("<Escape>")
+    app.root.update()
+    assert not window.winfo_viewable()
+    app.show_help()  # закрытое окно открывается снова
+    app.root.update()
+    assert window.winfo_viewable()
+
+
+def test_shortcuts_in_help_do_not_change_maze(app):
+    app.history.replace(Maze(5, 5))
+    app.show_help()
+    app.root.update()
+    keys = {"keycode": ord("Z")} if app_module.sys.platform == "win32" else {}
+    app.help_window.text.event_generate("<Control-KeyPress-z>", **keys)
+    app.root.update()
+    assert app.maze.width == 5
+    app.canvas.focus_force()  # Tk отдаёт клавиши окну с фокусом
+    app.root.update()
+    app.canvas.event_generate("<Control-KeyPress-z>", **keys)
+    app.root.update()
+    assert app.maze.width == 20
+
+
+def test_undo_works_only_on_maze_tab(app):
     before = app.maze
     app.history.replace(Maze(5, 5))
+    app.tabs.select(app.paths_tab)
     app.undo()  # лабиринт не виден, поэтому не меняется
     assert app.maze.width == 5
     app.tabs.select(app.maze_tab)
@@ -678,3 +707,36 @@ def test_maze_grows_with_the_window(app):
             assert 0 <= room - 6 * tab.scale < 6
             scales.append(tab.scale)
         assert scales[1] > scales[0]
+
+
+def test_wall_counter_follows_edits(app):
+    app.history.replace(Maze(4, 3, walls=False))
+    app.refresh()
+    assert app.wall_stats.get() == "Стенок: 14 (внутри 0, по краю 14). Столбиков: 20."
+    press(app, 2, 1.5)
+    press(app, 2, 1.5, "<ButtonRelease-1>")
+    assert app.wall_stats.get() == "Стенок: 15 (внутри 1, по краю 14). Столбиков: 20."
+    app.undo()
+    assert app.wall_stats.get().startswith("Стенок: 14 ")
+
+
+def test_posts_on_both_tabs_unless_cells_are_tiny(app):
+    def posts():
+        corner = app.picture._PhotoImage__photo.get(app.scale // 2, app.scale // 2)
+        items = [
+            item
+            for item in app.paths_tab.canvas.find_withtag("base")
+            if app.paths_tab.canvas.itemcget(item, "fill") == POST_COLOR
+        ]
+        return "#%02x%02x%02x" % tuple(corner[:3]) == POST_COLOR, len(items)
+
+    app.history.replace(Maze(7, 5, walls=False))
+    app.refresh()
+    open_paths(app)
+    assert posts() == (True, 8 * 6)
+    app.history.replace(Maze(100, 100, walls=False))
+    app.refresh()
+    app.root.update()
+    wait_for_runs(app)
+    assert app.scale < MIN_POST_CELL and app.paths_tab.scale < MIN_POST_CELL
+    assert posts() == (False, 0)

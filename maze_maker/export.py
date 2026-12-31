@@ -17,6 +17,8 @@ from .scene import (
     MARK_RADIUS,
     NUMBER_COLOR,
     PALE_SOLUTION_COLOR,
+    POST_COLOR,
+    POST_WIDTH,
     SOLUTION_COLOR,
     SOLUTION_WIDTH,
     START_COLOR,
@@ -50,7 +52,11 @@ def export(
 
 
 def render_image(
-    maze: Maze, show_solution: bool = False, show_distances: bool = False, cell: int = 40
+    maze: Maze,
+    show_solution: bool = False,
+    show_distances: bool = False,
+    cell: int = 40,
+    show_posts: bool = True,
 ) -> Image.Image:
     """Рисует лабиринт; cell - размер ячейки в пикселях."""
     scene = build_scene(maze, show_solution, show_distances)
@@ -76,6 +82,8 @@ def render_image(
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=START_COLOR)
     draw.polygon([point(*p) for p in scene.finish], fill=FINISH_COLOR)
     lines(scene.walls, WALL_WIDTH, WALL_COLOR)
+    if show_posts:
+        lines([(x, y, x, y) for x, y in scene.posts], POST_WIDTH, POST_COLOR)
     if scene.numbers:
         font = ImageFont.load_default(scene.number_size * cell)
         for number in scene.numbers:
@@ -111,6 +119,7 @@ def render_pdf(maze: Maze, show_solution: bool = False, show_distances: bool = F
             _pdf_lines(scene.solution, scene.solution_width, scene.solution_color),
             _pdf_marks(scene),
             _pdf_lines(scene.walls, WALL_WIDTH, WALL_COLOR),
+            _pdf_posts(scene),
             _pdf_numbers(scene),
         ]
     ).encode("ascii")
@@ -145,6 +154,12 @@ def _pdf_lines(segments: list[Segment], width: float, color: str) -> str:
         return ""
     lines = [f"{x0:g} {y0:g} m {x1:g} {y1:g} l" for x0, y0, x1, y1 in segments]
     return "\n".join([f"{_pdf_color(color)} RG {width:g} w", *lines, "S"])
+
+
+def _pdf_posts(scene: Scene) -> str:
+    half, width = POST_WIDTH / 2, POST_WIDTH
+    squares = [f"{x - half:g} {y - half:g} {width:g} {width:g} re" for x, y in scene.posts]
+    return "\n".join([f"{_pdf_color(POST_COLOR)} rg", *squares, "f"])
 
 
 def _pdf_marks(scene: Scene) -> str:
@@ -214,6 +229,7 @@ _HTML = """<!DOCTYPE html>
 <polygon points="@FINISH_POINTS@" fill="@FINISH@"><title>Финиш</title></polygon>
 <path d="@WALLS_D@" fill="none" stroke="@WALL@" stroke-width="@WALL_WIDTH@"
       stroke-linecap="square"/>
+<path id="posts" d="@POSTS_D@" fill="@POST@"/>
 <g id="distances">@NUMBERS@</g>
 </svg>
 <div>@BUTTONS@</div>
@@ -262,6 +278,12 @@ def render_html(maze: Maze, show_solution: bool = False, show_distances: bool = 
         "WALL": WALL_COLOR,
         "WALL_WIDTH": WALL_WIDTH,
         "WALLS_D": _svg_path(scene.walls),
+        "POST": POST_COLOR,
+        "POSTS_D": "".join(
+            f"M{x - POST_WIDTH / 2:g} {y - POST_WIDTH / 2:g}"
+            f"h{POST_WIDTH:g}v{POST_WIDTH:g}h-{POST_WIDTH:g}z"
+            for x, y in scene.posts
+        ),
         "SOLUTION": SOLUTION_COLOR,
         "SOLUTION_WIDTH": SOLUTION_WIDTH,
         "SOLUTION_D": _svg_path(scene.solution),

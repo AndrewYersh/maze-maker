@@ -80,6 +80,16 @@ class Maze:
         row, index = self._wall_slot(a, b)
         row[index] = present
 
+    @property
+    def inner_walls(self) -> int:
+        """Число стенок между ячейками; каждая длиной в одну ячейку."""
+        return sum(map(sum, self.right)) + sum(map(sum, self.bottom))
+
+    @property
+    def outer_walls(self) -> int:
+        """Число стенок по краю поля."""
+        return 2 * (self.width + self.height)
+
     # --- старт и финиш ---------------------------------------------------
 
     def set_start(self, cell: Cell) -> None:

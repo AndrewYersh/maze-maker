@@ -113,3 +113,11 @@ def test_new_change_clears_redo():
     history.replace(Maze(5, 5))
     assert not history.redo()
     assert history.maze.width == 5
+
+
+def test_wall_counts():
+    maze = Maze(4, 3)
+    assert (maze.inner_walls, maze.outer_walls) == (3 * 3 + 4 * 2, 14)
+    maze.set_wall((0, 0), (1, 0), False)
+    maze.set_wall((2, 1), (2, 2), False)
+    assert (maze.inner_walls, maze.outer_walls) == (15, 14)

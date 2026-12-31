@@ -1,4 +1,4 @@
-"""Картинки для руководства. Рисуются из настоящих лабиринтов при открытии вкладки."""
+"""Картинки для руководства. Рисуются из настоящих лабиринтов при открытии окна."""
 
 from __future__ import annotations
 
@@ -251,6 +251,18 @@ def _hand(width: int) -> list[Picture]:
     return pictures
 
 
+def _posts(width: int) -> list[Picture]:
+    maze = _maze(6, seed=1, loops=2)
+    inner, outer = maze.inner_walls, maze.outer_walls
+    return [
+        Picture(
+            render_image(maze, cell=_cell_size(maze, width // 2)),
+            f"Поле 6×6: стенок {inner + outer}, из них внутри {inner} и по краю {outer}. "
+            "Столбиков 7×7 = 49.",
+        )
+    ]
+
+
 def _distances(width: int) -> list[Picture]:
     maze = _maze(8, seed=2, loops=3)
     size = _cell_size(maze, width // 2)
@@ -274,5 +286,6 @@ FIGURES: dict[str, Callable[[int], list[Picture]]] = {
     "straights": _straights,
     "loops": _loops,
     "hand": _hand,
+    "posts": _posts,
     "distances": _distances,
 }

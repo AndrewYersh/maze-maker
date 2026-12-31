@@ -24,7 +24,7 @@ from .generator import (
     lengths_in_range,
     micromouse_entrances,
 )
-from .help import ROUTES_SECTION, HelpTab
+from .help import ROUTES_SECTION, HelpWindow
 from .history import History
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
 from .paths_tab import PathsTab
@@ -37,7 +37,7 @@ from .rules import (
     default_lengths,
     default_routes,
 )
-from .scene import MARGIN, WALL_WIDTH, fit, number_size
+from .scene import MARGIN, MIN_POST_CELL, WALL_WIDTH, fit, number_size
 
 HOVER_COLOR = "#f59e0b"
 ISSUE_COLOR = "#e11d48"
@@ -117,6 +117,7 @@ class App(ttk.Frame):
         self.routes_default = True
         self.updating = False
         self.stats = tk.StringVar()
+        self.wall_stats = tk.StringVar()
         self.issues: list[Issue] = []
         self.width_var = tk.StringVar(value=str(self.maze.width))
         self.height_var = tk.StringVar(value=str(self.maze.height))
@@ -133,6 +134,7 @@ class App(ttk.Frame):
         self.distances: dict[Cell, int] = {}
         self.cell_info = tk.StringVar()
         self.export_dialog: ExportDialog | None = None
+        self.help_window: HelpWindow | None = None
         self.length_hint = tk.StringVar()
         self.tool_hint = tk.StringVar()
         self.status = tk.StringVar()
@@ -142,10 +144,8 @@ class App(ttk.Frame):
         self.tabs.pack(fill="both", expand=True)
         self.maze_tab = ttk.Frame(self.tabs)
         self.paths_tab = PathsTab(self.tabs)
-        self.help_tab = HelpTab(self.tabs)
         self.tabs.add(self.maze_tab, text="Лабиринт")
         self.tabs.add(self.paths_tab, text="Просмотр путей")
-        self.tabs.add(self.help_tab, text="Help")
         self._build_panel()
         self._build_canvas()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -188,13 +188,15 @@ class App(ttk.Frame):
         menu.add_cascade(label="Правка", menu=edit_menu)
         menu.add_command(label="Help", command=self.show_help)
         self.root.config(menu=menu)
-        self.root.bind_all("<Control-KeyPress>", self._on_shortcut)
-        self.root.bind_all("<F1>", lambda _: self.show_help())
+        # Только в главном окне: в руководстве Ctrl+Z не должен менять лабиринт.
+        self.root.bind("<Control-KeyPress>", self._on_shortcut)
+        self.root.bind("<F1>", lambda _: self.show_help())
 
     def show_help(self, section: str | None = None) -> None:
-        self.tabs.select(self.help_tab)
-        if section:
-            self.help_tab.show(section)
+        """Открывает руководство отдельным окном, чтобы лабиринт оставался виден."""
+        if self.help_window is None:
+            self.help_window = HelpWindow(self.root)
+        self.help_window.show(section)
 
     @property
     def with_distances(self) -> bool:
@@ -365,6 +367,7 @@ class App(ttk.Frame):
         line.pack(fill="x")
         ttk.Label(line, textvariable=self.status).pack(side="left")
         ttk.Label(line, textvariable=self.cell_info, foreground=HINT_COLOR).pack(side="right")
+        ttk.Label(bar, textvariable=self.wall_stats).pack(fill="x", pady=(4, 0))
         self.stats_label = ttk.Label(bar, textvariable=self.stats)
         self.rules_label = ttk.Label(bar, justify="left")
         self.rules_label.bind(
@@ -403,6 +406,11 @@ class App(ttk.Frame):
             self.status.set(status)
         else:
             self.status.set("Пути от старта до финиша нет")
+        inner, outer = self.maze.inner_walls, self.maze.outer_walls
+        posts = (self.maze.width + 1) * (self.maze.height + 1)
+        self.wall_stats.set(
+            f"Стенок: {inner + outer} (внутри {inner}, по краю {outer}). Столбиков: {posts}."
+        )
         name = self.file.name if self.file else "Новый лабиринт"
         self.root.title(f"{'*' if self.history.modified else ''}{name} - Maze Maker")
         self._update_length_hint()
@@ -418,7 +426,11 @@ class App(ttk.Frame):
         readable = number_size(maze) * self.scale >= MIN_FONT
         self._show_cell_info(None)
         image = render_image(
-            maze, self.show_solution.get(), self.with_distances and readable, self.scale
+            maze,
+            self.show_solution.get(),
+            self.with_distances and readable,
+            self.scale,
+            show_posts=self.scale >= MIN_POST_CELL,
         )
         self.picture = ImageTk.PhotoImage(image)  # tkinter сам ссылку не хранит
         canvas.create_image(
@@ -872,7 +884,7 @@ class App(ttk.Frame):
         self._travel(self.history.redo)
 
     def _travel(self, move) -> None:
-        # Правка возможна только на первой вкладке, на других отмена удивила бы.
+        # Правка возможна только на первой вкладке, на другой отмена удивила бы.
         visible = self.tabs.select() == str(self.maze_tab)
         before = self._shape()
         if visible and not self.locked and move():
