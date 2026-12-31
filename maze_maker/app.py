@@ -27,6 +27,7 @@ from .generator import (
 from .help import ROUTES_SECTION, HelpTab
 from .history import History
 from .model import MAX_SIZE, MIN_SIZE, Cell, Maze
+from .paths_tab import PathsTab
 from .routes import loop_count, straights
 from .rules import (
     MAX_SIDE,
@@ -36,7 +37,7 @@ from .rules import (
     default_lengths,
     default_routes,
 )
-from .scene import MARGIN, WALL_WIDTH, number_size
+from .scene import MARGIN, WALL_WIDTH, fit, number_size
 
 HOVER_COLOR = "#f59e0b"
 ISSUE_COLOR = "#e11d48"
@@ -140,8 +141,10 @@ class App(ttk.Frame):
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True)
         self.maze_tab = ttk.Frame(self.tabs)
+        self.paths_tab = PathsTab(self.tabs)
         self.help_tab = HelpTab(self.tabs)
         self.tabs.add(self.maze_tab, text="Лабиринт")
+        self.tabs.add(self.paths_tab, text="Просмотр путей")
         self.tabs.add(self.help_tab, text="Help")
         self._build_panel()
         self._build_canvas()
@@ -405,18 +408,13 @@ class App(ttk.Frame):
         self._update_length_hint()
         self.distances_check.config(state="normal" if self.show_solution.get() else "disabled")
         self.draw()
+        self.paths_tab.set_maze(self.maze)
 
     def draw(self) -> None:
         canvas = self.canvas
         canvas.delete("all")
         maze = self.maze
-        view_w, view_h = canvas.winfo_width(), canvas.winfo_height()
-        fit = min(view_w / (maze.width + 2 * MARGIN), view_h / (maze.height + 2 * MARGIN))
-        self.scale = max(3, min(int(fit), 60))
-        self.origin = (
-            (view_w - maze.width * self.scale) // 2,
-            (view_h - maze.height * self.scale) // 2,
-        )
+        self.scale, self.origin = fit(maze, canvas.winfo_width(), canvas.winfo_height())
         readable = number_size(maze) * self.scale >= MIN_FONT
         self._show_cell_info(None)
         image = render_image(
@@ -874,7 +872,7 @@ class App(ttk.Frame):
         self._travel(self.history.redo)
 
     def _travel(self, move) -> None:
-        # На вкладке Help правки были бы не видны.
+        # Правка возможна только на первой вкладке, на других отмена удивила бы.
         visible = self.tabs.select() == str(self.maze_tab)
         before = self._shape()
         if visible and not self.locked and move():

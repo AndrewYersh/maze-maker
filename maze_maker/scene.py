@@ -78,6 +78,13 @@ def build_scene(
     )
 
 
+def fit(maze: Maze, width: int, height: int) -> tuple[int, Cell]:
+    """Размер ячейки и место левого верхнего угла, чтобы лабиринт был посередине экрана."""
+    least = min(width / (maze.width + 2 * MARGIN), height / (maze.height + 2 * MARGIN))
+    scale = max(3, min(int(least), 60))
+    return scale, ((width - maze.width * scale) // 2, (height - maze.height * scale) // 2)
+
+
 def _finish_shape(maze: Maze) -> list[tuple[float, float]]:
     (x, y), (w, h) = maze.finish, maze.finish_size
     if (w, h) != (1, 1):
