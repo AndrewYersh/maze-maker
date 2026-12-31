@@ -663,3 +663,18 @@ def test_paths_tab_follows_maze_changes(app):
     wait(app)
     wait_for_runs(app)
     assert tab.maze == app.maze and tab.run.reached
+
+
+def test_maze_grows_with_the_window(app):
+    app.history.reset(generate(5, 5))
+    app.refresh()
+    for tab in (app, app.paths_tab):
+        app.tabs.select(app.maze_tab if tab is app else tab)
+        scales = []
+        for size in ("800x600", "1200x900"):
+            app.root.geometry(size)
+            app.root.update()
+            room = min(tab.canvas.winfo_width(), tab.canvas.winfo_height())
+            assert 0 <= room - 6 * tab.scale < 6
+            scales.append(tab.scale)
+        assert scales[1] > scales[0]
