@@ -12,8 +12,8 @@ from .model import Cell, Maze
 
 Segment = tuple[float, float, float, float]  # x0, y0, x1, y1; только вдоль осей
 
-WALL_WIDTH = 0.12
-POST_WIDTH = 0.2  # столбики шире стен, чтобы было видно, где кончается каждая стенка
+WALL_WIDTH = 0.15  # и стен, и столбиков
+POST_BORDER = 0.025  # тёмный контур столбика, входит в его ширину
 SOLUTION_WIDTH = 0.16
 MARGIN = 0.5  # поле вокруг лабиринта
 MARK_RADIUS = 0.27
@@ -25,7 +25,7 @@ WIDE_SOLUTION_WIDTH = 0.6
 WIDE_START_RADIUS = 0.42
 
 WALL_COLOR = "#1f2933"
-POST_COLOR = "#8b9bad"
+POST_COLOR = "#ffffff"  # внутри контура цвета стен
 START_COLOR = "#2e9e5b"
 FINISH_COLOR = "#d64545"
 SOLUTION_COLOR = "#3b82f6"
@@ -88,6 +88,12 @@ def fit(maze: Maze, width: int, height: int) -> tuple[int, Cell]:
     least = min(width / (maze.width + 2 * MARGIN), height / (maze.height + 2 * MARGIN))
     scale = max(3, int(least))
     return scale, ((width - maze.width * scale) // 2, (height - maze.height * scale) // 2)
+
+
+def wall_pixels(scale: int, posts: bool) -> int:
+    """Половина толщины стен и столбиков в пикселях при ячейке размером scale."""
+    # В столбике тоньше 4 пикселей контур не оставил бы места белому.
+    return max(2 if posts else 1, round(WALL_WIDTH * scale / 2))
 
 
 def _finish_shape(maze: Maze) -> list[tuple[float, float]]:

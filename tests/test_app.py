@@ -734,6 +734,14 @@ def test_posts_on_both_tabs_unless_cells_are_tiny(app):
     app.refresh()
     open_paths(app)
     assert posts() == (True, 8 * 6)
+    canvas = app.paths_tab.canvas
+    post = next(
+        item for item in canvas.find_withtag("base") if canvas.itemcget(item, "fill") == POST_COLOR
+    )
+    wall = next(item for item in canvas.find_withtag("base") if canvas.type(item) == "line")
+    left, _, right, _ = canvas.coords(post)
+    border = float(canvas.itemcget(post, "width"))
+    assert right - left + border == float(canvas.itemcget(wall, "width"))
     app.history.replace(Maze(100, 100, walls=False))
     app.refresh()
     app.root.update()
