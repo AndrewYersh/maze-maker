@@ -17,8 +17,8 @@ from .scene import (
     MARK_RADIUS,
     NUMBER_COLOR,
     PALE_SOLUTION_COLOR,
+    POST_BORDER,
     POST_COLOR,
-    POST_WIDTH,
     SOLUTION_COLOR,
     SOLUTION_WIDTH,
     START_COLOR,
@@ -29,6 +29,7 @@ from .scene import (
     Scene,
     Segment,
     build_scene,
+    wall_pixels,
 )
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
@@ -68,22 +69,26 @@ def render_image(
     def point(x: float, y: float) -> tuple[float, float]:
         return margin + x * cell, margin + y * cell
 
-    def lines(segments: list[Segment], width: float, color: str) -> None:
+    def lines(segments: list[Segment], half: int, color: str, **border) -> None:
         # Прямоугольники вместо линий: ровные края и заполненные углы.
-        half = max(1, round(width * cell / 2))
         for x0, y0, x1, y1 in segments:
             (left, right), (top, bottom) = sorted((x0, x1)), sorted((y0, y1))
             (px0, py0), (px1, py1) = point(left, top), point(right, bottom)
-            draw.rectangle((px0 - half, py0 - half, px1 + half - 1, py1 + half - 1), fill=color)
+            box = (px0 - half, py0 - half, px1 + half - 1, py1 + half - 1)
+            draw.rectangle(box, fill=color, **border)
 
-    lines(scene.solution, scene.solution_width, scene.solution_color)
+    half = max(1, round(scene.solution_width * cell / 2))
+    lines(scene.solution, half, scene.solution_color)
     cx, cy = point(*scene.start)
     r = scene.start_radius * cell
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=START_COLOR)
     draw.polygon([point(*p) for p in scene.finish], fill=FINISH_COLOR)
-    lines(scene.walls, WALL_WIDTH, WALL_COLOR)
+    half = wall_pixels(cell, show_posts)
+    lines(scene.walls, half, WALL_COLOR)
     if show_posts:
-        lines([(x, y, x, y) for x, y in scene.posts], POST_WIDTH, POST_COLOR)
+        posts = [(x, y, x, y) for x, y in scene.posts]
+        border = max(1, round(POST_BORDER * cell))
+        lines(posts, half, POST_COLOR, outline=WALL_COLOR, width=border)
     if scene.numbers:
         font = ImageFont.load_default(scene.number_size * cell)
         for number in scene.numbers:
@@ -157,9 +162,12 @@ def _pdf_lines(segments: list[Segment], width: float, color: str) -> str:
 
 
 def _pdf_posts(scene: Scene) -> str:
-    half, width = POST_WIDTH / 2, POST_WIDTH
+    # Контур рисуется по обе стороны края, поэтому сам квадрат меньше столбика.
+    width = WALL_WIDTH - POST_BORDER
+    half = width / 2
     squares = [f"{x - half:g} {y - half:g} {width:g} {width:g} re" for x, y in scene.posts]
-    return "\n".join([f"{_pdf_color(POST_COLOR)} rg", *squares, "f"])
+    style = f"{_pdf_color(POST_COLOR)} rg {_pdf_color(WALL_COLOR)} RG {POST_BORDER:g} w"
+    return "\n".join([style, *squares, "B"])
 
 
 def _pdf_marks(scene: Scene) -> str:
@@ -229,7 +237,7 @@ _HTML = """<!DOCTYPE html>
 <polygon points="@FINISH_POINTS@" fill="@FINISH@"><title>Финиш</title></polygon>
 <path d="@WALLS_D@" fill="none" stroke="@WALL@" stroke-width="@WALL_WIDTH@"
       stroke-linecap="square"/>
-<path id="posts" d="@POSTS_D@" fill="@POST@"/>
+<path id="posts" d="@POSTS_D@" fill="@POST@" stroke="@WALL@" stroke-width="@POST_BORDER@"/>
 <g id="distances">@NUMBERS@</g>
 </svg>
 <div>@BUTTONS@</div>
@@ -269,6 +277,7 @@ def render_html(maze: Maze, show_solution: bool = False, show_distances: bool = 
                 .replace("@NAME@", name)
                 .replace("@LABEL@", label)
             )
+    post = WALL_WIDTH - POST_BORDER  # половина контура рисуется снаружи квадрата
     values = {
         "WIDTH": scene.width,
         "HEIGHT": scene.height,
@@ -279,9 +288,9 @@ def render_html(maze: Maze, show_solution: bool = False, show_distances: bool = 
         "WALL_WIDTH": WALL_WIDTH,
         "WALLS_D": _svg_path(scene.walls),
         "POST": POST_COLOR,
+        "POST_BORDER": POST_BORDER,
         "POSTS_D": "".join(
-            f"M{x - POST_WIDTH / 2:g} {y - POST_WIDTH / 2:g}"
-            f"h{POST_WIDTH:g}v{POST_WIDTH:g}h-{POST_WIDTH:g}z"
+            f"M{x - post / 2:g} {y - post / 2:g}h{post:g}v{post:g}h-{post:g}z"
             for x, y in scene.posts
         ),
         "SOLUTION": SOLUTION_COLOR,

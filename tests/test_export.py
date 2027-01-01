@@ -163,11 +163,31 @@ def test_posts_stand_in_every_corner_in_all_formats():
     maze = Maze(4, 3, walls=False)
     corners = [(x, y) for y in range(4) for x in range(5)]
     image = render_image(maze, cell=40)
-    post = (0x8B, 0x9B, 0xAD)
-    assert all(image.getpixel((x * 40 + 20, y * 40 + 20)) == post for x, y in corners)
+    white, dark = (255, 255, 255), (0x1F, 0x29, 0x33)
+    for x, y in corners:
+        row = [image.getpixel((x * 40 + 20 + i, y * 40 + 20)) for i in range(-3, 3)]
+        assert row == [dark, *[white] * 4, dark]
     plain = render_image(maze, cell=40, show_posts=False)
-    assert post not in [color for _, color in plain.getcolors()]
-    squares = re.findall(r"M(\S+) (\S+)h0.2v0.2h-0.2z", render_html(maze))
-    assert [(float(x) + 0.1, float(y) + 0.1) for x, y in squares] == corners
-    squares = re.findall(rb"(\S+) (\S+) 0.2 0.2 re", render_pdf(maze))
-    assert [(float(x) + 0.1, float(y) + 0.1) for x, y in squares] == corners
+    assert plain.getpixel((20, 20)) == dark  # угол внешней стены
+    assert plain.getpixel((60, 57)) == white  # столбик без стен
+    # Сам квадрат 0.125, ещё 0.025 добавляет контур: вместе ширина стены.
+    squares = re.findall(r"M(\S+) (\S+)h0.125v0.125h-0.125z", render_html(maze))
+    assert [(float(x) + 0.0625, float(y) + 0.0625) for x, y in squares] == corners
+    squares = re.findall(rb"(\S+) (\S+) 0.125 0.125 re", render_pdf(maze))
+    assert [(float(x) + 0.0625, float(y) + 0.0625) for x, y in squares] == corners
+
+
+@pytest.mark.parametrize("cell", [9, 16, 32, 40, 80])
+def test_posts_are_as_wide_as_walls_and_white_inside(cell):
+    maze = Maze(3, 3, walls=False)
+    maze.set_wall((1, 0), (1, 1), True)  # от столбика (1, 1) до (2, 1)
+    image = render_image(maze, cell=cell)
+    margin = round(cell / 2)
+
+    def dark_rows(x):
+        column = [image.getpixel((x, y)) for y in range(margin + cell // 2, margin + cell * 3 // 2)]
+        rows = [i for i, color in enumerate(column) if color != (255, 255, 255)]
+        return rows[0], rows[-1]
+
+    assert dark_rows(margin + cell) == dark_rows(margin + cell * 3 // 2)
+    assert image.getpixel((margin + cell, margin + cell)) == (255, 255, 255)

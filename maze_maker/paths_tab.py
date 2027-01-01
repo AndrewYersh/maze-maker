@@ -12,15 +12,15 @@ from .model import Cell, Maze
 from .scene import (
     FINISH_COLOR,
     MIN_POST_CELL,
+    POST_BORDER,
     POST_COLOR,
-    POST_WIDTH,
     SOLUTION_COLOR,
     SOLUTION_WIDTH,
     START_COLOR,
     WALL_COLOR,
-    WALL_WIDTH,
     build_scene,
     fit,
+    wall_pixels,
 )
 
 HINT_COLOR = "#52606d"
@@ -254,22 +254,32 @@ class PathsTab(ttk.Frame):
         )
         points = [value for point in scene.finish for value in self._to_screen(*point)]
         canvas.create_polygon(*points, fill=FINISH_COLOR, tags="base")
-        width = max(1, round(WALL_WIDTH * self.scale))
+        show_posts = self.scale >= MIN_POST_CELL
+        half = wall_pixels(self.scale, show_posts)
         for x0, y0, x1, y1 in scene.walls:
             canvas.create_line(
                 *self._to_screen(x0, y0),
                 *self._to_screen(x1, y1),
-                width=width,
+                width=2 * half,
                 fill=WALL_COLOR,
                 capstyle="projecting",
                 tags="base",
             )
-        if self.scale >= MIN_POST_CELL:
-            half = max(1, round(POST_WIDTH * self.scale / 2))
+        if show_posts:
+            border = max(1, round(POST_BORDER * self.scale))
+            # tkinter ведёт контур по середине линии; сдвиг оставляет его внутри столбика.
+            near, far = half - border // 2, half - (border + 1) // 2
             for post in scene.posts:
                 x, y = self._to_screen(*post)
                 canvas.create_rectangle(
-                    x - half, y - half, x + half, y + half, fill=POST_COLOR, outline="", tags="base"
+                    x - near,
+                    y - near,
+                    x + far,
+                    y + far,
+                    fill=POST_COLOR,
+                    outline=WALL_COLOR,
+                    width=border,
+                    tags="base",
                 )
         self._restart_frames(self.frame)
 
