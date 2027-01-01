@@ -1,5 +1,6 @@
 """Проверка интерфейса через настоящие события tkinter."""
 
+import threading
 import time
 import tkinter as tk
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 from maze_maker import app as app_module
 from maze_maker import paths_tab
+from maze_maker.algorithms import Algorithm, breadth_first
 from maze_maker.app import App, wall_at
 from maze_maker.help import ROUTES_SECTION
 from maze_maker.export import load_html, render_pdf, save_html
@@ -45,9 +47,10 @@ def app(monkeypatch):
     assert not unexpected
 
 
-def press(app, x, y, event="<Button-1>"):
-    sx, sy = app._to_screen(x, y)
-    app.canvas.event_generate(event, x=round(sx), y=round(sy))
+def press(app, x, y, event="<Button-1>", view=None):
+    view = view or app
+    sx, sy = view._to_screen(x, y)
+    view.canvas.event_generate(event, x=round(sx), y=round(sy))
     app.root.update()
 
 
@@ -505,7 +508,7 @@ def test_hover_shows_distance(app):
     app.show_solution.set(True)
     app.show_distances.set(True)
     app.refresh()
-    app._on_hover(SimpleNamespace(x=app._to_screen(3.5, 2.5)[0], y=app._to_screen(3.5, 2.5)[1]))
+    app._on_hover(app, SimpleNamespace(x=app._to_screen(3.5, 2.5)[0], y=app._to_screen(3.5, 2.5)[1]))
     distance = app.maze.distances()[(3, 2)]
     assert app.cell_info.get() == f"Столбец 4, строка 3: до финиша {distance}"
     app.history.replace(Maze(100, 100, walls=False))
@@ -574,15 +577,17 @@ def test_shortcuts_in_help_do_not_change_maze(app):
     assert app.maze.width == 20
 
 
-def test_undo_works_only_on_maze_tab(app):
+def test_undo_works_on_both_tabs(app):
     before = app.maze
     app.history.replace(Maze(5, 5))
-    app.tabs.select(app.paths_tab)
-    app.undo()  # лабиринт не виден, поэтому не меняется
-    assert app.maze.width == 5
-    app.tabs.select(app.maze_tab)
+    app.refresh()
+    tab = open_paths(app)
     app.undo()
-    assert app.maze == before
+    wait_for_runs(app)
+    assert app.maze == tab.maze == before
+    app.tabs.select(app.maze_tab)
+    app.redo()
+    assert app.maze.width == 5
 
 
 def open_paths(app):
@@ -692,6 +697,101 @@ def test_paths_tab_follows_maze_changes(app):
     wait(app)
     wait_for_runs(app)
     assert tab.maze == app.maze and tab.run.reached
+
+
+def test_paths_tab_edits_maze(app):
+    app.history.reset(Maze(6, 4, walls=False))
+    app.refresh()
+    tab = open_paths(app)
+    assert tab.table.set("Поиск в ширину (BFS)", "steps") == "8"
+    press(app, 3, 0.5, view=tab)
+    assert not app.history.modified  # пока правка выключена, щелчки ничего не меняют
+
+    tab.tool.set("walls")
+    press(app, 3, 0.5, "<Motion>", view=tab)
+    assert tab.canvas.find_withtag("hover") and not app.canvas.find_withtag("hover")
+    press(app, 3, 0.5, view=tab)
+    press(app, 3, 2.5, "<B1-Motion>", view=tab)  # пути меняются, не дожидаясь отпускания
+    wait_for_runs(app)
+    assert all(app.maze.has_wall((2, y), (3, y)) for y in range(3))
+    assert tab.maze == app.maze
+    press(app, 3, 3.5, "<B1-Motion>", view=tab)
+    press(app, 3, 3.5, "<ButtonRelease-1>", view=tab)
+    wait_for_runs(app)
+    assert "Пути от старта до финиша нет" in tab.result.get()
+    app.undo()
+    wait_for_runs(app)
+    assert tab.table.set("Поиск в ширину (BFS)", "steps") == "8"
+
+    tab.tool.set("finish")
+    press(app, 2.5, 0.5, view=tab)
+    wait_for_runs(app)
+    assert app.maze.finish == (2, 0)
+    assert tab.table.set("Поиск в ширину (BFS)", "steps") == "2"
+    assert app.tool.get() == "walls"  # у каждой вкладки свой инструмент
+
+
+def test_paths_tab_catches_up_after_quick_edits(app, monkeypatch):
+    slow = threading.Event()
+    counts = []
+
+    def run(maze):
+        counts.append(threading.active_count())
+        slow.wait(10)
+        return breadth_first(maze)
+
+    monkeypatch.setattr(paths_tab, "ALGORITHMS", [Algorithm(paths_tab.FIRST, run, "")])
+    app.tabs.select(app.paths_tab)
+    app.root.update()
+    tab = app.paths_tab
+    for side in (5, 6, 7):
+        app.history.replace(Maze(side, side, walls=False))
+        app.refresh()
+        app.root.update()
+        assert tab.maze.width == side and not tab.runs  # новый лабиринт виден до расчёта
+        assert tab.result.get() == "Считаю пути…"
+    assert len(counts) == 1  # расчёты не копятся
+    slow.set()
+    wait_for_runs(app)
+    assert tab.run.steps == 12 and len(counts) == 2  # промежуточный лабиринт пропущен
+
+
+def test_paths_tab_distances(app):
+    maze = Maze(4, 3, walls=False)
+    for other in ((2, 0), (3, 1)):  # в правый верхний угол не попасть
+        maze.set_wall((3, 0), other, True)
+    app.history.reset(maze)
+    app.refresh()
+    tab = open_paths(app)
+    canvas = tab.canvas
+
+    def numbers():
+        return [canvas.itemcget(item, "text") for item in canvas.find_withtag("number")]
+
+    assert not numbers()
+    tab.show_frame(3)
+    tab.show_distances.set(True)
+    tab.draw()
+    assert numbers() == [str(number) for number in maze.distances().values()]
+    assert tab.frame == 3  # показ не сбивается
+    assert canvas.itemcget("robot", "fill") == ""  # кольцо не закрывает число
+    press(app, 0.5, 0.5, "<Motion>", view=tab)
+    assert tab.cell_info.get() == "Столбец 1, строка 1: до финиша 5"
+    press(app, 3.5, 0.5, "<Motion>", view=tab)
+    assert "до финиша не дойти" in tab.cell_info.get()
+    app.history.replace(Maze(100, 100, walls=False))
+    app.refresh()
+    assert not numbers() and "не помещаются" in tab.cell_info.get()
+
+
+def test_paths_tab_controls_fit_narrow_window(app):
+    tab = open_paths(app)
+    for size in ("1200x800", "760x680"):
+        app.root.geometry(size)
+        app.root.update()
+        for item in tab.bar_items:
+            assert item.winfo_width() >= item.winfo_reqwidth()
+            assert item.winfo_rootx() + item.winfo_width() <= tab.winfo_rootx() + tab.winfo_width()
 
 
 def test_maze_grows_with_the_window(app):
