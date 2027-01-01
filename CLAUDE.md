@@ -30,7 +30,8 @@ python build.py                                    # MazeMaker.exe и MazeMaker.
 - `scene.py` - `build_scene`: геометрия, размеры и цвета, общие для всех способов рисования.
 - `export.py` - PNG/JPG, PDF (пишется вручную, без библиотек), HTML и чтение HTML.
 - `figures.py` → `help.py` - картинки и текст руководства (`GUIDE`).
-- `history.py` - отмена и повтор; `paths_tab.py` - вкладка «Просмотр путей».
+- `history.py` - отмена и повтор; `view.py` - `MazeView`, общее для холстов обеих вкладок;
+  `paths_tab.py` - вкладка «Просмотр путей».
 - `app.py` - главное окно `App`, собирает всё вместе.
 
 ## Что важно знать
@@ -52,7 +53,8 @@ python build.py                                    # MazeMaker.exe и MazeMaker.
 - **Генерация** принимает `rng` (для повторяемых тестов) и `time_limit`; не успев, бросает
   `LengthError`.
 - **Правка лабиринта:** сначала `history.checkpoint()`, потом изменение и `refresh()`. Целиком
-  лабиринт заменяет `history.replace()`, открытый из файла - `history.reset()`.
+  лабиринт заменяет `history.replace()`, открытый из файла - `history.reset()`. Мышь на обеих
+  вкладках обрабатывает `App`, его методы получают нужный `MazeView`.
 
 ## Частые изменения
 

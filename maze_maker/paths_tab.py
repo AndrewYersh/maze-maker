@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
@@ -14,55 +15,57 @@ from .scene import (
     MIN_POST_CELL,
     POST_BORDER,
     POST_COLOR,
-    SOLUTION_COLOR,
-    SOLUTION_WIDTH,
     START_COLOR,
     WALL_COLOR,
     build_scene,
     fit,
     wall_pixels,
 )
+from .view import HINT_COLOR, MazeView
 
-HINT_COLOR = "#52606d"
 VISIT_COLORS = ("#fde68a", "#fbbf24", "#f08c00")  # один проезд, два, три и больше
 ROBOT_COLOR = "#7c3aed"
 GROUPS = (("Робот без карты", ROBOT), ("Карта известна заранее", KNOWN_MAP))
 ALGORITHMS = [algorithm for _, group in GROUPS for algorithm in group]
 FIRST = "Заливка (flood fill)"
 COLUMNS = (("steps", "Шагов"), ("turns", "Поворотов"), ("seen", "Осмотрено"))
+TOOLS = (("Нет", ""), ("Стены", "walls"), ("Старт", "start"), ("Финиш", "finish"))
 SPEEDS = {"Медленно": 4, "Средне": 15, "Быстро": 60}  # кадров в секунду
 LONGEST = 900  # кадров; более длинный показ на быстрой скорости идёт через несколько
 
 
-class PathsTab(ttk.Frame):
+class PathsTab(MazeView):
     """Таблица алгоритмов и лабиринт с путём выбранного.
 
     Кадр - одна осмотренная ячейка или один шаг пути; первый кадр - старт. Всё считается,
-    только когда вкладка открыта.
+    только когда вкладка открыта. Мышь обрабатывает App: он меняет лабиринт программы и
+    сообщает об этом через set_maze.
     """
 
-    def __init__(self, parent: tk.Misc):
+    def __init__(self, parent: tk.Misc, undo: Callable[[], None], redo: Callable[[], None]):
         super().__init__(parent)
         self.source: Maze | None = None  # лабиринт программы, его могут менять
         self.maze: Maze | None = None  # копия, для которой посчитаны пути
-        self.shortest: int | None = None
+        self.distances: dict[Cell, int] = {}
         self.runs: dict[str, Run] = {}
         self.ready: dict[str, Run] | None = None  # результат фонового расчёта
+        self.worker: threading.Thread | None = None
         self.name = FIRST
         self.frame = 0  # сколько кадров показано
         self.timer: str | None = None
-        self.scale = 1
-        self.origin = (0, 0)
         self.visits: dict[Cell, int] = {}
         self.tiles: dict[Cell, int] = {}
         self.drawn: set[frozenset] = set()  # проходы, по которым линия уже проведена
+        self.line = (0, "")  # толщина и цвет пути
 
+        self.tool = tk.StringVar(value="")
+        self.show_distances = tk.BooleanVar(value=False)
         self.speed = tk.StringVar(value="Средне")
         self.about = tk.StringVar()
         self.result = tk.StringVar()
         self.progress = tk.StringVar()
         self._build_panel()
-        self._build_canvas()
+        self._build_canvas(undo, redo)
         self.bind("<Map>", lambda _: self._update())
         self.bind("<Unmap>", lambda _: self.pause())
 
@@ -139,12 +142,49 @@ class PathsTab(ttk.Frame):
             )
         self.pause()
 
-    def _build_canvas(self) -> None:
+    def _build_canvas(self, undo: Callable[[], None], redo: Callable[[], None]) -> None:
+        # Под рисунком место есть, а панель слева на невысоком экране уже заполнена.
+        bar = ttk.Frame(self, padding=8)
+        bar.pack(side="bottom", fill="x")
+        bar.columnconfigure(0, weight=1)
+        check = ttk.Checkbutton(
+            bar, text="Расстояния от финиша", variable=self.show_distances, command=self.draw
+        )
+        info = ttk.Label(bar, textvariable=self.cell_info, foreground=HINT_COLOR)
+        tools = ttk.Frame(bar)
+        ttk.Label(tools, text="Правка:").pack(side="left")
+        for label, value in TOOLS:
+            ttk.Radiobutton(
+                tools, text=label, value=value, variable=self.tool, command=self.update_cursor
+            ).pack(side="left", padx=(4, 0))
+        travel = ttk.Frame(bar)
+        ttk.Button(travel, text="Отменить", command=undo).pack(side="left")
+        ttk.Button(travel, text="Повторить", command=redo).pack(side="left", padx=(6, 0))
+        self.bar_items = (check, info, tools, travel)
+        bar.bind("<Configure>", lambda event: self._arrange_bar(event.width))
+
         self.canvas = tk.Canvas(self, background="white", highlightthickness=0)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self.draw())
 
+    def _arrange_bar(self, width: int) -> None:
+        """Ставит управление в два столбца, а в узком окне - в один."""
+        _, _, tools, travel = self.bar_items
+        columns = 2 if width >= tools.winfo_reqwidth() + travel.winfo_reqwidth() + 40 else 1
+        for index, item in enumerate(self.bar_items):
+            row, column = divmod(index, columns)
+            item.grid(row=row, column=column, sticky="e" if column else "w", pady=2)
+
     # --- расчёт ----------------------------------------------------------
+
+    @property
+    def with_distances(self) -> bool:
+        return self.show_distances.get()
+
+    @property
+    def shortest(self) -> int | None:
+        """Длина кратчайшего пути, если он есть."""
+        return self.distances.get(self.maze.start)
 
     @property
     def algorithm(self) -> Algorithm:
@@ -163,32 +203,43 @@ class PathsTab(ttk.Frame):
         if self.source is None or self.source == self.maze:
             return
         self.pause()
-        maze = self.maze = self.source.copy()
-        path = maze.solve()
-        self.shortest = len(path) - 1 if path else None
-        self.runs, self.ready = {}, None
+        self.maze = self.source.copy()
+        self.distances = self.maze.distances()
+        self.runs = {}
+        if self.worker is None:
+            self._calculate()
+        if not self.runs:  # новые стены видны сразу, а пути появятся, когда будут готовы
+            self._show_run()
+
+    def _calculate(self) -> None:
+        """Считает пути в фоне. Расчёт всегда один: при рисовании стен они бы копились."""
+        maze = self.maze
+        self.ready = None
 
         def work() -> None:
-            runs = {algorithm.name: algorithm.run(maze) for algorithm in ALGORITHMS}
-            if self.maze is maze:  # пока считали, лабиринт мог смениться
-                self.ready = runs
+            runs = {}
+            for algorithm in ALGORITHMS:
+                if self.maze is not maze:  # пока считали, лабиринт сменился
+                    return
+                runs[algorithm.name] = algorithm.run(maze)
+            self.ready = runs
 
         # На поле 100x100 расчёт занимает секунды, а на обычном он готов сразу.
-        thread = threading.Thread(target=work, daemon=True)
-        thread.start()
-        thread.join(0.2)
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+        self.worker.join(0.2)
         self._wait_for_runs(maze)
 
     def _wait_for_runs(self, maze: Maze) -> None:
-        if self.maze is not maze:
-            return
-        if self.ready is None:
-            if not self.runs and self.result.get() != "Считаю пути…":
-                self._show_run()
+        if self.worker.is_alive():
             self.after(30, self._wait_for_runs, maze)
             return
-        self.runs, self.ready = self.ready, None
-        self._show_run()
+        self.worker = None
+        if self.maze is not maze:
+            self._calculate()
+        elif self.ready:
+            self.runs, self.ready = self.ready, None
+            self._show_run()
 
     # --- отображение -----------------------------------------------------
 
@@ -243,7 +294,9 @@ class PathsTab(ttk.Frame):
         if self.maze is None:
             return
         self.scale, self.origin = fit(self.maze, canvas.winfo_width(), canvas.winfo_height())
-        scene = build_scene(self.maze)
+        self.show_cell_info(None)
+        scene = build_scene(self.maze, show_distances=self.with_distances and self.readable)
+        self.line = (max(1, round(scene.solution_width * self.scale)), scene.solution_color)
         (x, y), r = scene.start, scene.start_radius
         canvas.create_oval(
             *self._to_screen(x - r, y - r),
@@ -281,6 +334,15 @@ class PathsTab(ttk.Frame):
                     width=border,
                     tags="base",
                 )
+        font = ("Arial", -round(scene.number_size * self.scale))  # минус - размер в пикселях
+        for number in scene.numbers:
+            canvas.create_text(
+                *self._to_screen(number.x, number.y),
+                text=number.text,
+                fill=number.color,
+                font=font,
+                tags=("base", "number"),
+            )
         self._restart_frames(self.frame)
 
     def _restart_frames(self, frame: int) -> None:
@@ -332,11 +394,12 @@ class PathsTab(ttk.Frame):
         if passage in self.drawn:
             return
         self.drawn.add(passage)
+        width, color = self.line
         line = self.canvas.create_line(
             *self._to_screen(a[0] + 0.5, a[1] + 0.5),
             *self._to_screen(b[0] + 0.5, b[1] + 0.5),
-            width=max(1, round(SOLUTION_WIDTH * self.scale)),
-            fill=SOLUTION_COLOR,
+            width=width,
+            fill=color,
             capstyle="projecting",
             tags="frame",
         )
@@ -359,16 +422,16 @@ class PathsTab(ttk.Frame):
             self.progress.set(f"Путь: шаг {step} из {run.steps}")
         if self.frame < self.total or not run.reached:
             x, y, r = cell[0] + 0.5, cell[1] + 0.5, 0.25
+            look = {"fill": ROBOT_COLOR, "outline": "white"}
+            if self.canvas.find_withtag("number"):  # кольцо, чтобы не закрыть число
+                r = 0.38
+                look = {"outline": ROBOT_COLOR, "width": max(2, round(0.08 * self.scale))}
             self.canvas.create_oval(
                 *self._to_screen(x - r, y - r),
                 *self._to_screen(x + r, y + r),
-                fill=ROBOT_COLOR,
-                outline="white",
+                **look,
                 tags=("frame", "robot"),
             )
-
-    def _to_screen(self, x: float, y: float) -> tuple[float, float]:
-        return self.origin[0] + x * self.scale, self.origin[1] + y * self.scale
 
     # --- движение --------------------------------------------------------
 

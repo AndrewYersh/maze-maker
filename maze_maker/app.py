@@ -7,6 +7,7 @@ import sys
 import threading
 import tkinter as tk
 import traceback
+from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -37,12 +38,10 @@ from .rules import (
     default_lengths,
     default_routes,
 )
-from .scene import MARGIN, MIN_POST_CELL, WALL_WIDTH, fit, number_size
+from .scene import MARGIN, MIN_POST_CELL, fit
+from .view import HINT_COLOR, HOVER_COLOR, MazeView, Wall
 
-HOVER_COLOR = "#f59e0b"
 ISSUE_COLOR = "#e11d48"
-HINT_COLOR = "#52606d"
-MIN_FONT = 7  # мельче числа на экране не прочитать
 HINTS = {
     "walls": "Щёлкните между ячейками: стена появится или исчезнет.",
     "start": "Щёлкните ячейку, которая станет стартом (зелёный круг).",
@@ -60,8 +59,6 @@ TIME_LIMIT = 8.0  # секунд на построение
 STALE_COLOR = "#fde68a"
 DEFAULT_SIDE = {"": 20, "small": 11, "classic": 16, "half": 32}
 FORMATS = {"PNG": "Картинка PNG", "PDF": "Документ PDF", "JPG": "Картинка JPG"}
-
-Wall = tuple[Cell, Cell]
 
 
 def wall_at(maze: Maze, x: float, y: float) -> Wall | None:
@@ -93,14 +90,12 @@ def first_maze() -> Maze:
     )
 
 
-class App(ttk.Frame):
+class App(MazeView):
     def __init__(self, root: tk.Tk):
         super().__init__(root)
         self.root = root
         self.history = History(first_maze())
         self.file: Path | None = None
-        self.scale = 1  # пикселей в ячейке
-        self.origin = (0, 0)  # левый верхний угол лабиринта на холсте
         self.drag_state: bool | None = None  # ставим (True) или убираем (False) стены
         self.drag_point = (0.0, 0.0)
         self.busy = False
@@ -132,7 +127,6 @@ class App(ttk.Frame):
         self.show_solution = tk.BooleanVar(value=False)
         self.show_distances = tk.BooleanVar(value=False)
         self.distances: dict[Cell, int] = {}
-        self.cell_info = tk.StringVar()
         self.export_dialog: ExportDialog | None = None
         self.help_window: HelpWindow | None = None
         self.length_hint = tk.StringVar()
@@ -143,11 +137,13 @@ class App(ttk.Frame):
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True)
         self.maze_tab = ttk.Frame(self.tabs)
-        self.paths_tab = PathsTab(self.tabs)
+        self.paths_tab = PathsTab(self.tabs, self.undo, self.redo)
         self.tabs.add(self.maze_tab, text="Лабиринт")
         self.tabs.add(self.paths_tab, text="Просмотр путей")
         self._build_panel()
         self._build_canvas()
+        for view in (self, self.paths_tab):
+            self._bind_mouse(view)
         root.protocol("WM_DELETE_WINDOW", self.close)
         options = (self.use_length, self.random_ends, self.central)
         for var in (self.width_var, self.height_var):
@@ -385,11 +381,6 @@ class App(ttk.Frame):
             side="right"
         )
         self.canvas.bind("<Configure>", lambda _: self.draw())
-        self.canvas.bind("<Button-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.canvas.bind("<Motion>", self._on_hover)
-        self.canvas.bind("<Leave>", self._on_leave)
 
     # --- отображение -----------------------------------------------------
 
@@ -423,12 +414,11 @@ class App(ttk.Frame):
         canvas.delete("all")
         maze = self.maze
         self.scale, self.origin = fit(maze, canvas.winfo_width(), canvas.winfo_height())
-        readable = number_size(maze) * self.scale >= MIN_FONT
-        self._show_cell_info(None)
+        self.show_cell_info(None)
         image = render_image(
             maze,
             self.show_solution.get(),
-            self.with_distances and readable,
+            self.with_distances and self.readable,
             self.scale,
             show_posts=self.scale >= MIN_POST_CELL,
         )
@@ -486,38 +476,9 @@ class App(ttk.Frame):
                 r = max(4, 0.22 * self.scale)
                 self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=width)
 
-    def _show_cell_info(self, cell: Cell | None) -> None:
-        """Сведения о ячейке под мышью или подсказка, если расстояний не видно."""
-        info = ""
-        if cell is not None and self.maze.contains(cell):
-            x, y = cell
-            if self.maze.rules:  # на соревнованиях ячейки считают от левого нижнего угла
-                info = f"Ячейка x = {x}, y = {self.maze.height - 1 - y}"
-            elif self.with_distances:
-                info = f"Столбец {x + 1}, строка {y + 1}"
-            if self.with_distances:
-                distance = self.distances.get(cell)
-                info += ": " + (
-                    "до финиша не дойти" if distance is None else f"до финиша {distance}"
-                )
-        elif self.with_distances:
-            if number_size(self.maze) * self.scale < MIN_FONT:
-                info = "Числа не помещаются, наведите мышь."
-        self.cell_info.set(info)
-
-    def _to_screen(self, x: float, y: float) -> tuple[float, float]:
-        return self.origin[0] + x * self.scale, self.origin[1] + y * self.scale
-
-    def _to_maze(self, event: tk.Event) -> tuple[float, float]:
-        return (
-            (event.x - self.origin[0]) / self.scale,
-            (event.y - self.origin[1]) / self.scale,
-        )
-
     def _update_tool(self) -> None:
         self.tool_hint.set(HINTS[self.tool.get()])
-        self.canvas.config(cursor="pencil" if self.tool.get() == "walls" else "hand2")
-        self.canvas.delete("hover")
+        self.update_cursor()
 
     def _update_length_hint(self) -> None:
         enabled = self.use_length.get()
@@ -801,11 +762,23 @@ class App(ttk.Frame):
 
     # --- редактирование --------------------------------------------------
 
-    def _on_press(self, event: tk.Event) -> None:
-        if self.locked:
+    def _bind_mouse(self, view: MazeView) -> None:
+        """Лабиринт правят на обеих вкладках, каждая своим инструментом."""
+        for event, handler in (
+            ("<Button-1>", self._on_press),
+            ("<B1-Motion>", self._on_drag),
+            ("<ButtonRelease-1>", self._on_release),
+            ("<Motion>", self._on_hover),
+            ("<Leave>", self._on_leave),
+        ):
+            view.canvas.bind(event, partial(handler, view))
+
+    def _on_press(self, view: MazeView, event: tk.Event) -> None:
+        tool = view.tool.get()
+        if self.locked or not tool:
             return
-        x, y = self._to_maze(event)
-        if self.tool.get() == "walls":
+        x, y = view.to_maze(event)
+        if tool == "walls":
             wall = wall_at(self.maze, x, y)
             if wall:
                 self.history.checkpoint()
@@ -818,7 +791,7 @@ class App(ttk.Frame):
         if self.maze.contains(cell):
             self.history.checkpoint()
             try:
-                if self.tool.get() == "start":
+                if tool == "start":
                     self.maze.set_start(cell)
                 else:
                     self.maze.set_finish(cell)
@@ -833,12 +806,12 @@ class App(ttk.Frame):
                     self._mark_fresh()
             self.refresh()
 
-    def _on_drag(self, event: tk.Event) -> None:
+    def _on_drag(self, view: MazeView, event: tk.Event) -> None:
         if self.drag_state is None:
             return
         # Быстрая мышь перескакивает через ячейки, поэтому проходим весь отрезок.
         x0, y0 = self.drag_point
-        x1, y1 = self.drag_point = self._to_maze(event)
+        x1, y1 = self.drag_point = view.to_maze(event)
         steps = max(1, round(max(abs(x1 - x0), abs(y1 - y0)) * 5))
         changed = False
         for i in range(1, steps + 1):
@@ -849,33 +822,25 @@ class App(ttk.Frame):
         if changed:
             self.refresh()
 
-    def _on_release(self, _event: tk.Event) -> None:
+    def _on_release(self, _view: MazeView, _event: tk.Event) -> None:
         if self.drag_state is not None:
             self.drag_state = None
             self.refresh()
 
-    def _on_leave(self, _event: tk.Event) -> None:
-        self.canvas.delete("hover")
-        self._show_cell_info(None)
+    def _on_leave(self, view: MazeView, _event: tk.Event) -> None:
+        view.canvas.delete("hover")
+        view.show_cell_info(None)
 
-    def _on_hover(self, event: tk.Event) -> None:
+    def _on_hover(self, view: MazeView, event: tk.Event) -> None:
         """Подсвечивает стену, которую изменит щелчок, и сообщает расстояние."""
-        self.canvas.delete("hover")
-        x, y = self._to_maze(event)
-        self._show_cell_info((int(x // 1), int(y // 1)))
-        if self.tool.get() != "walls" or self.busy:
+        view.canvas.delete("hover")
+        x, y = view.to_maze(event)
+        view.show_cell_info((int(x // 1), int(y // 1)))
+        if view.tool.get() != "walls" or self.busy:
             return
         wall = wall_at(self.maze, x, y)
         if wall:
-            (ax, ay), (bx, by) = wall
-            end = (bx, by + 1) if ay == by else (bx + 1, by)
-            self.canvas.create_line(
-                *self._to_screen(bx, by),
-                *self._to_screen(*end),
-                width=max(2, round(WALL_WIDTH * 1.3 * self.scale)),
-                fill=HOVER_COLOR,
-                tags="hover",
-            )
+            view.highlight(wall)
 
     def undo(self) -> None:
         self._travel(self.history.undo)
@@ -884,10 +849,8 @@ class App(ttk.Frame):
         self._travel(self.history.redo)
 
     def _travel(self, move) -> None:
-        # Правка возможна только на первой вкладке, на другой отмена удивила бы.
-        visible = self.tabs.select() == str(self.maze_tab)
         before = self._shape()
-        if visible and not self.locked and move():
+        if not self.locked and move():
             if self._shape() != before:  # отмена правки стен настройки не трогает
                 self._show_settings()
             self.refresh()
